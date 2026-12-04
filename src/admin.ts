@@ -83,7 +83,12 @@ export async function handleAdmin(request: Request, env: AdminEnv, url: URL): Pr
     return serveViewAsset(env.VIEWS, `/${segments.join('/')}`);
   }
 
-  const user = parseCmsUser(request.headers.get('x-cms-user'));
+  const header = request.headers.get('x-cms-user');
+  const canRevealPii = allowsPiiReveal(header);
+  if (request.method === 'GET' && ['export', 'export-search'].includes(segments[0]) && !canRevealPii) {
+    return new Response('Page exports require permission to reveal personal data.', { status: 403 });
+  }
+  const user = parseCmsUser(header);
 
   let cms: CmsClient;
   try {
@@ -99,7 +104,7 @@ export async function handleAdmin(request: Request, env: AdminEnv, url: URL): Pr
   }
 
   try {
-    if (segments.length === 0) return await home(cms, env);
+    if (segments.length === 0) return await home(cms, env, canRevealPii);
 
     if (segments[0] === 'export' && request.method === 'GET') {
       return await exportPages(cms, url.searchParams.get('page_type') ?? segments[1] ?? '');
@@ -120,7 +125,7 @@ export async function handleAdmin(request: Request, env: AdminEnv, url: URL): Pr
       if (request.method === 'POST') {
         if (!user.id) return new Response('Import requires a signed-in user.', { status: 403 });
         if (segments[2] === 'confirm') return await importConfirm(env, request, pageType, user.id);
-        return await importPreview(cms, env, request, pageType, user.id);
+        return await importPreview(cms, env, request, pageType, user.id, canRevealPii);
       }
     }
 
@@ -158,9 +163,10 @@ export function importSessionErrorView(
 
 // ── Home ─────────────────────────────────────────────────────────────────────
 
-async function home(cms: CmsClient, env: AdminEnv): Promise<Response> {
+async function home(cms: CmsClient, env: AdminEnv, canRevealPii: boolean): Promise<Response> {
   const meta = await cms.meta('all');
   return adminView(env.VIEWS, 'Import / Export', 'home', {
+    canRevealPii,
     pageTypes: meta.page_types.map((pageType) => ({
       pageType,
       importHref: `${BASE}/import/${encodeURIComponent(pageType)}`,
@@ -459,7 +465,7 @@ function importSession(env: AdminEnv, userId: string, pageType: string, importId
   return env.IMPORT_SESSIONS.getByName(JSON.stringify([env.CMS_TENANT_ID ?? env.CMS_URL, userId, pageType, importId]));
 }
 
-async function importPreview(cms: CmsClient, env: AdminEnv, request: Request, pageType: string, userId: string): Promise<Response> {
+async function importPreview(cms: CmsClient, env: AdminEnv, request: Request, pageType: string, userId: string, canRevealPii: boolean): Promise<Response> {
   const form = await request.formData();
   const file = form.get('file');
   const meta = await cms.meta('all');
@@ -486,7 +492,7 @@ async function importPreview(cms: CmsClient, env: AdminEnv, request: Request, pa
   const previewRows = previewImportRows(meta, entries, targets).map(preview => {
     const row = rowsByNumber.get(preview.rowNumber);
     const existing = targets.get(preview.rowNumber);
-    return { ...preview, changes: row?._eventuai_contact === '1' && existing ? legacyContactChanges(row, existing, meta.default_language) : [] };
+    return { ...preview, changes: canRevealPii && row?._eventuai_contact === '1' && existing ? legacyContactChanges(row, existing, meta.default_language) : [] };
   });
   const newRows = previewRows.filter((row) => row.action === 'create');
   const existingRows = previewRows.filter((row) => row.action === 'update');
@@ -723,4 +729,13 @@ function missingContactTaxonomies(meta: ContentMeta, entries: CsvRowEntry[]): st
     }
   }
   return [...missing];
+}
+
+/** Only the host's explicit grant allows clear personal data in admin responses. */
+function allowsPiiReveal(header: string | null): boolean {
+  try {
+    return JSON.parse(header ?? 'null')?.pii_reveal === true;
+  } catch {
+    return false;
+  }
 }

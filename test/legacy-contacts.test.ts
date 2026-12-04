@@ -16,7 +16,20 @@ const views = { async fetch(input: RequestInfo | URL) {
   try { return new Response(await readFile(fileURLToPath(new URL(`../views${new URL(String(input)).pathname}`, import.meta.url).href), 'utf8')); } catch { return new Response('not found', { status: 404 }); }
 } } as Fetcher;
 const options = { CMS_URL: 'https://cms.test', PLUGIN_SECRET: 'secret', VIEWS: views, IMPORT_SESSIONS: importSessions(views) };
-function request(path: string, body: FormData | URLSearchParams) { return new Request(`https://import.test/__plugin/admin/import/contact${path}`, { method: 'POST', headers: { 'x-plugin-secret': 'secret', 'x-cms-user': '{"id":"1"}' }, body }); }
+function request(path: string, body: FormData | URLSearchParams) { return new Request(`https://import.test/__plugin/admin/import/contact${path}`, { method: 'POST', headers: { 'x-plugin-secret': 'secret', 'x-cms-user': '{"id":"1","pii_reveal":true}' }, body }); }
+it('refuses raw and search-result exports without an explicit PII grant', async () => {
+  const cmsFetch = vi.fn();
+  vi.stubGlobal('fetch', cmsFetch);
+  for (const route of ['export?type=contact', 'export-search?page_type=all']) {
+    for (const user of [{ role: 'admin' }, { pii_reveal: false }, { pii_reveal: 'true' }]) {
+      const headers = { 'x-plugin-secret': 'secret', 'x-cms-user': JSON.stringify(user) };
+      const response = await worker.fetch(new Request('https://import.test/__plugin/admin/' + route, { headers }), options);
+      expect(response.status).toBe(403);
+    }
+  }
+  expect(cmsFetch).not.toHaveBeenCalled();
+});
+
 function setup(pages: CmsPage[] = []) {
   const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
   let id = 100;
