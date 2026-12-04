@@ -2,6 +2,7 @@
 export interface ImportSheet { name: string; rows: string[][] }
 export class ImportValidationError extends Error {}
 export const IMPORT_MAX_BYTES = 10 * 1024 * 1024;
+export const IMPORT_SOURCE_MAX_BYTES = 20 * 1024 * 1024;
 const MAX_ROWS = 50_000;
 export function csvText(rows: string[][]): string {
   return rows.map(row => row.map(value => `"${value.replaceAll('"', '""')}"`).join(',')).join('\n');
@@ -64,6 +65,6 @@ export function sheetObjects(sheet: ImportSheet, normalize = legacyHeader): Arra
 export function objectsCsv(rows: Array<Record<string, string>>): string {
   const headers = [...new Set(rows.flatMap(row => Object.keys(row)))];
   const text = csvText([headers, ...rows.map(row => headers.map(header => row[header] ?? ''))]);
-  if (new TextEncoder().encode(text).byteLength > 20 * 1024 * 1024) throw new ImportValidationError('The normalized import exceeds 20 MB. Split it into smaller files.');
+  if (new TextEncoder().encode(text).byteLength > IMPORT_SOURCE_MAX_BYTES) throw new ImportValidationError('The normalized import exceeds 20 MB. Split it into smaller files.');
   return text;
 }

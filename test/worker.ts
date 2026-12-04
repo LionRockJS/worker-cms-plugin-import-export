@@ -2,6 +2,9 @@ import { vi } from 'vitest';
 import worker, { ImportSession } from '../src/index';
 
 vi.mock('cloudflare:workers', () => ({
+  WorkerEntrypoint: class {
+    constructor(protected ctx: ExecutionContext, protected env: unknown) {}
+  },
   DurableObject: class {
     constructor(protected ctx: DurableObjectState, protected env: unknown) {}
   },

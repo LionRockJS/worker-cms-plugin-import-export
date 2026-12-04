@@ -53,6 +53,20 @@ permissions (the native fallback forms use the same permissions). Approve the pl
 **Type setup importer** asset under Plugins → import-export → Assets; individual native forms are
 also available on the review screen if the asset has not been approved yet.
 
+## Share import files with other plugins
+
+The named `ImportFiles` Worker service lets domain plugins reuse CSV and Excel
+decoding and review storage. Bind to `worker-cms-plugin-import-export` with
+`entrypoint = "ImportFiles"`. Call `readWorkbook(name, bytes)` for decoded
+sheets. After building the domain preview, call `stageSource(scope, csv)` and
+put the returned ID in the confirm form. On confirm or continuation, call
+`readSource(scope, id)`; an unknown or expired ID returns `null`.
+
+Build the scope in the caller from the authenticated CMS tenant and user,
+the calling plugin, and the import target. Sources expire after one hour.
+The caller owns its authorization, row mapping, matching, review and writes.
+Events uses this service for both event and guest-list imports.
+
 ## Setup
 
 1. Deploy: `npm install && npm run deploy`, then `wrangler secret put PLUGIN_SECRET`.

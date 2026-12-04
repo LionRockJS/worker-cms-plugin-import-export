@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import worker, { importSessions } from './worker';
+import { ImportFiles } from '../src/index';
 
 const SECRET = 'test-secret';
 
@@ -55,6 +56,28 @@ const contactMeta = {
   path_specs: {},
   taxonomies: [{ name: 'Industry', slug: 'industry' }],
 };
+
+it('isolates sources staged for other import plugins by tenant, user, plugin, and target', async () => {
+  const files = new ImportFiles({} as ExecutionContext, env());
+  const scope = { tenant: 'https://cms.local', plugin: 'events', user: '7', target: 'events/42' };
+  const source = 'Name,Source No.\nAda,001';
+  expect(await files.readWorkbook('guests.csv', await new Blob([source]).arrayBuffer())).toEqual({
+    sheets: [{ name: '', rows: [['Name', 'Source No.'], ['Ada', '001']] }],
+  });
+  await expect(files.readWorkbook('guests.txt', new ArrayBuffer(0))).resolves.toHaveProperty('error');
+  const id = await files.stageSource(scope, source);
+  expect(await files.readSource(scope, id)).toBe(source);
+  for (const changed of [{ tenant: 'https://other.local' }, { plugin: 'contact' }, { user: '8' }, { target: 'rsvp/42' }]) {
+    expect(await files.readSource({ ...scope, ...changed }, id)).toBeNull();
+  }
+  expect(await files.readSource(scope, 'missing')).toBeNull();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60 * 60 * 1000 + 1);
+  try {
+    expect(await files.readSource(scope, id)).toBeNull();
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 describe('plugin worker routes', () => {
   it('serves the manifest', async () => {

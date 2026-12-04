@@ -23,6 +23,7 @@ import { handleAdmin, type AdminEnv } from './admin';
 import MANIFEST from './manifest.json';
 
 export { ImportSession } from './import-session';
+export { ImportFiles } from './import-files';
 
 interface PluginEnv extends AdminEnv, TenantRegistryEnv {
   CF_VERSION_METADATA?: WorkerVersionMetadata;

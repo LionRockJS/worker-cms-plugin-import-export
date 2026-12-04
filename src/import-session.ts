@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { applyImportPass, importErrorView, importProgressView, importSessionErrorView, type ImportProgress } from './admin';
 import { CmsClient } from './cms';
 import type { CsvImportMode } from './csv';
+import { IMPORT_SOURCE_MAX_BYTES, ImportValidationError } from './import-upload';
 
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const CHUNK_BYTES = 1024 * 1024;
@@ -27,10 +28,11 @@ interface Confirmation {
 export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
   #running = false;
 
-  async stage(csv: string, mode: CsvImportMode): Promise<void> {
+  async stage(csv: string, mode?: CsvImportMode): Promise<void> {
     const storage = this.ctx.storage;
     const expiresAt = Date.now() + SESSION_TTL_MS;
     const bytes = new TextEncoder().encode(csv);
+    if (bytes.length > IMPORT_SOURCE_MAX_BYTES) throw new ImportValidationError('The normalized import exceeds 20 MB. Split it into smaller files.');
     const chunks = Math.ceil(bytes.length / CHUNK_BYTES);
     await storage.setAlarm(expiresAt);
     storage.transactionSync(() => {
@@ -39,6 +41,21 @@ export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
       }
       storage.kv.put('session', { expiresAt, chunks, mode } satisfies Session);
     });
+  }
+
+  readSource(): string | null {
+    const session = this.ctx.storage.kv.get<Session>('session');
+    if (!session || session.mode || session.expiresAt <= Date.now()) return null;
+    return this.#loadSource(session.chunks);
+  }
+
+  #loadSource(chunks: number): string {
+    const decoder = new TextDecoder();
+    let csv = '';
+    for (let i = 0; i < chunks; i++) {
+      csv += decoder.decode(this.ctx.storage.kv.get<Uint8Array>(`csv:${i}`), { stream: true });
+    }
+    return csv + decoder.decode();
   }
 
   async confirm(input: Confirmation): Promise<Response> {
@@ -60,12 +77,7 @@ export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
       session.expiresAt = Date.now() + SESSION_TTL_MS;
       storage.kv.put('session', session);
       await storage.setAlarm(session.expiresAt);
-      const decoder = new TextDecoder();
-      let csv = '';
-      for (let i = 0; i < session.chunks; i++) {
-        csv += decoder.decode(storage.kv.get<Uint8Array>(`csv:${i}`), { stream: true });
-      }
-      csv += decoder.decode();
+      const csv = this.#loadSource(session.chunks);
       const cms = new CmsClient(input).actAs(input.userId);
       const mode = session.mode;
       const progress = await applyImportPass(cms, pageType, csv, mode, session.progress, async () => {
