@@ -1,5 +1,5 @@
 import { readImportSheets, sheetObjects, objectsCsv, ImportValidationError, IMPORT_MAX_BYTES } from './import-upload';
-import { legacyContactRow, isLegacyContactRow, matchLegacyContacts, legacyContactChanges } from './legacy-contacts';
+import { legacyContactRow, isLegacyContactRow, matchLegacyContacts } from './legacy-contacts';
 import { vcardRows } from './vcard';
 // ============================================================
 // Admin UI — proxied by the CMS at /admin/plugins/import-export/<rest>.
@@ -36,6 +36,8 @@ import {
   exportHeaders,
   groupEntriesByType,
   importRowId,
+  importRowAction,
+  importUpdateMode,
   jsonDownloadResponse,
   matchImportTargets,
   parseCsv,
@@ -427,6 +429,7 @@ async function importForm(cms: CmsClient, env: AdminEnv, pageType: string): Prom
     pageType: scope.label,
     isConfirmImport: false,
     isAllTypes: scope.isAll,
+    importModeOptions: csvImportModeOptions(),
     legacyContacts: pageType === 'contact',
     action: `${BASE}/import/${encodeURIComponent(pageType)}`,
     backHref: scope.backHref,
@@ -468,6 +471,7 @@ function importSession(env: AdminEnv, userId: string, pageType: string, importId
 async function importPreview(cms: CmsClient, env: AdminEnv, request: Request, pageType: string, userId: string, canRevealPii: boolean): Promise<Response> {
   const form = await request.formData();
   const file = form.get('file');
+  const mode = csvImportMode(String(form.get('action') ?? ''));
   const meta = await cms.meta('all');
   let csvText = typeof form.get('csv') === 'string' ? String(form.get('csv')) : '';
   if (file && typeof file === 'object' && 'text' in file && (file as File).size > 0) {
@@ -486,19 +490,19 @@ async function importPreview(cms: CmsClient, env: AdminEnv, request: Request, pa
   const rows = convertContactRows(importRows(csvText), pageType, meta, form.get('import_format') === 'eventuai-contact');
   csvText = objectsCsv(rows.map(row => ({ ...row, _import_columns: JSON.stringify(Object.keys(row)) })));
   const { entries, skippedEmpty, skippedUnknownType } = resolveImportEntries(meta, rows, pageType);
-  const missingTaxonomies = missingContactTaxonomies(meta, entries);
-  const targets = await matchEntries(cms, meta, entries, false);
-  const rowsByNumber = new Map(entries.map(entry => [entry.rowNumber, entry.row]));
-  const previewRows = previewImportRows(meta, entries, targets).map(preview => {
-    const row = rowsByNumber.get(preview.rowNumber);
-    const existing = targets.get(preview.rowNumber);
-    return { ...preview, changes: canRevealPii && row?._eventuai_contact === '1' && existing ? legacyContactChanges(row, existing, meta.default_language) : [] };
-  });
+  const targets = mode === 'force-new' ? new Map<number, CmsPage>() : await matchEntries(cms, meta, entries, true);
+  const applying = entries.filter(entry => importRowAction(mode, targets.has(entry.rowNumber)) !== 'skip');
+  const missingTaxonomies = missingContactTaxonomies(meta, applying);
+  const previewMeta = {
+    ...meta,
+    taxonomies: [...meta.taxonomies, ...missingTaxonomies.map(name => ({ name, slug: `preview:${name}` }))],
+  };
+  const previewRows = previewImportRows(previewMeta, entries, targets, mode, canRevealPii);
   const newRows = previewRows.filter((row) => row.action === 'create');
   const existingRows = previewRows.filter((row) => row.action === 'update');
   const typeCount = new Set(entries.map((entry) => entry.pageType)).size;
   const importId = previewRows.length ? crypto.randomUUID() : '';
-  if (importId) await importSession(env, userId, pageType, importId).stage(csvText);
+  if (importId) await importSession(env, userId, pageType, importId).stage(csvText, mode);
 
   return adminView(env.VIEWS, `Confirm import ${scope.label}`, 'import', {
     pageType: scope.label,
@@ -516,12 +520,13 @@ async function importPreview(cms: CmsClient, env: AdminEnv, request: Request, pa
     previewCount: previewRows.length,
     newCount: newRows.length,
     existingCount: existingRows.length,
-    skippedCount: skippedEmpty + skippedUnknownType,
+    skippedCount: skippedEmpty + skippedUnknownType + entries.length - previewRows.length,
     skippedUnknownType,
     missingTaxonomies,
     hasMissingTaxonomies: missingTaxonomies.length > 0,
-    importModeOptions: csvImportModeOptions(),
-    hasImportModeOptions: true,
+    uploadHref: `${BASE}/import/${encodeURIComponent(pageType)}`,
+    selectedMode: csvImportModeOptions(mode).find(option => option.checked),
+    canRevealPii,
   });
 }
 
@@ -551,7 +556,7 @@ async function importConfirm(env: AdminEnv, request: Request, pageType: string, 
     pageType,
     importId,
     offset: Number(form.get('offset') ?? 0),
-    mode: csvImportMode(String(form.get('action') ?? '')),
+    mode: form.has('action') ? String(form.get('action')) : undefined,
   });
 }
 
@@ -587,9 +592,7 @@ export async function applyImportPass(
   const result = { created: progress?.created ?? 0, updated: progress?.updated ?? 0, skipped: progress?.skipped ?? 0 };
   if (offset === 0) result.skipped += skippedEmpty + skippedUnknownType;
 
-  const applying = pass.filter(({ rowNumber }) => targets.has(rowNumber)
-    ? mode !== 'new'
-    : mode !== 'append' && mode !== 'overwrite');
+  const applying = pass.filter(({ rowNumber }) => importRowAction(mode, targets.has(rowNumber)) !== 'skip');
   const missingTaxonomies = missingContactTaxonomies(meta, applying);
   if (missingTaxonomies.length) {
     const taxonomies = await cms.ensureContactTaxonomies(missingTaxonomies);
@@ -639,25 +642,20 @@ export async function applyImportPass(
     const pathSpecs = pathSpecsFor(rowType);
 
     const existing = targets.get(entry.rowNumber) ?? null;
-    if (!existing) {
-      if (mode === 'append' || mode === 'overwrite') {
-        result.skipped++;
-      } else {
-        pendingCreates.push(prepareCreateFromRow(meta, rowType, row, pathSpecs, ensuredTags));
-        if (pendingCreates.length >= CREATE_BATCH_SIZE) await flushCreates();
-      }
-      processed = index + 1;
-      continue;
-    }
-
-    if (mode === 'new') {
+    if (importRowAction(mode, Boolean(existing)) === 'skip') {
       result.skipped++;
       processed = index + 1;
       continue;
     }
 
-    const updateMode = mode === 'append' || mode === 'new-append' ? 'append' : 'replace';
-    const update = prepareUpdateFromRow(meta, rowType, row, existing, pathSpecs, updateMode, ensuredTags);
+    if (!existing) {
+      pendingCreates.push(prepareCreateFromRow(meta, rowType, row, pathSpecs, ensuredTags));
+      if (pendingCreates.length >= CREATE_BATCH_SIZE) await flushCreates();
+      processed = index + 1;
+      continue;
+    }
+
+    const update = prepareUpdateFromRow(meta, rowType, row, existing, pathSpecs, importUpdateMode(mode), ensuredTags);
     if (!update.changed) {
       result.skipped++;
     } else {

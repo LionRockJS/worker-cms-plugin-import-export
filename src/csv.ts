@@ -863,7 +863,7 @@ export function exportHeaders(pathColumns: CsvPathSpec[], taxonomies: Array<{ na
 }
 
 function pageTagGroups(tags: PageTag[] | undefined): Record<string, string[]> {
-  const groups: Record<string, string[]> = {};
+  const groups: Record<string, string[]> = Object.create(null);
   for (const tag of tags ?? []) {
     groups[tag.taxonomy] ||= [];
     groups[tag.taxonomy].push(tag.name);
@@ -939,6 +939,7 @@ export interface CsvImportPreviewRow {
   existingId: number | null;
   existingName: string;
   existingSlug: string;
+  changes: Array<{ label: string; before: string; after: string; date?: boolean }>;
 }
 
 /** Sentinel page type for the mixed-type import mode ("Import all page types"). */
@@ -1032,49 +1033,114 @@ export function matchImportTargets(entries: CsvRowEntry[], existing: CmsPage[]):
   return targets;
 }
 
-/** Preview rows for entries of one page type; `targets` is keyed by row number. */
+export function importRowAction(mode: CsvImportMode, matched: boolean): 'create' | 'update' | 'skip' {
+  if (mode === 'force-new') return 'create';
+  if (matched) return mode === 'new' ? 'skip' : 'update';
+  return mode === 'append' || mode === 'overwrite' ? 'skip' : 'create';
+}
+
+export function importUpdateMode(mode: CsvImportMode): 'append' | 'replace' {
+  return mode === 'append' || mode === 'new-append' ? 'append' : 'replace';
+}
+
+/** Forecast the same inputs as confirm, using local identifiers for uncreated tags. */
 export function previewImportRows(
   meta: ContentMeta,
   entries: CsvRowEntry[],
   targets: Map<number, CmsPage>,
+  mode: CsvImportMode = 'new-append',
+  canRevealPii = true,
 ): CsvImportPreviewRow[] {
   const preview: CsvImportPreviewRow[] = [];
+  const headers = [...new Set(entries.flatMap(({ row }) => Object.keys(row)))];
   const specsByType = new Map<string, CsvPathSpec[]>();
+  const ensuredTags = new Map<string, number>();
+  const tagsById = new Map<number, PageTag>();
+  for (const page of targets.values()) {
+    for (const tag of page.tags ?? []) {
+      tagsById.set(tag.id, tag);
+      ensuredTags.set(tagKey(tag.taxonomy_slug, tag.name), tag.id);
+    }
+  }
+  let nextTagId = -1;
 
   for (const entry of entries) {
     const { row, pageType } = entry;
+    const existing = mode === 'force-new' ? undefined : targets.get(entry.rowNumber);
+    const action = importRowAction(mode, Boolean(existing));
+    if (action === 'skip') continue;
     let pathSpecs = specsByType.get(pageType);
     if (!pathSpecs) {
-      pathSpecs = csvImportPathSpecs(meta, [pageType], Object.keys(row), true);
+      pathSpecs = csvImportPathSpecs(meta, [pageType], headers, true);
       specsByType.set(pageType, pathSpecs);
     }
-
-    const existing = targets.get(entry.rowNumber) ?? null;
-    const lect: Lect = existing && isPlainRecord(existing.lect) ? structuredClone(existing.lect) as Lect : {};
-    for (const spec of pathSpecs) {
-      if (!(spec.header in row)) continue;
-      setLectPathValue(lect, spec.sourcePath, spec.kind, row[spec.header] ?? '', spec.language ?? meta.default_language);
+    for (const tag of rowTagEntries(meta, row)) {
+      const key = tagKey(tag.taxonomy, tag.name);
+      if (ensuredTags.has(key)) continue;
+      const id = nextTagId--;
+      ensuredTags.set(key, id);
+      tagsById.set(id, { id, name: tag.name, taxonomy: tag.taxonomyName, taxonomy_slug: tag.taxonomy });
     }
+    const input = existing
+      ? prepareUpdateFromRow(meta, pageType, row, existing, pathSpecs, importUpdateMode(mode), ensuredTags).input
+      : prepareCreateFromRow(meta, pageType, row, pathSpecs, ensuredTags);
 
-    const name = row.name?.trim()
-      || localizedName(lect, meta.default_language)
-      || existing?.name
-      || `Untitled ${pageType}`;
-    const slug = row.slug?.trim() || existing?.slug || slugify(name);
+    const changes: CsvImportPreviewRow['changes'] = [];
+    if (canRevealPii) {
+      for (const field of ['name', 'slug', 'weight', 'start', 'end', 'timezone'] as const) {
+        if (field in input) collectImportChanges(changes, field, existing?.[field], input[field], field === 'start' || field === 'end');
+      }
+      if (input.lect) collectImportChanges(changes, '', existing?.lect, input.lect);
+      if (input.tags) {
+        const before = pageTagGroups(existing?.tags);
+        const after = pageTagGroups(input.tags.map(id => tagsById.get(id)!));
+        for (const taxonomy of new Set([...Object.keys(before), ...Object.keys(after)])) {
+          collectImportChanges(changes, `tag:${taxonomy}`, before[taxonomy]?.sort().join('; '), after[taxonomy]?.sort().join('; '));
+        }
+      }
+    }
 
     preview.push({
       rowNumber: entry.rowNumber,
       pageType,
-      action: existing ? 'update' : 'create',
-      name,
-      slug,
+      action,
+      name: input.name ?? existing?.name ?? '',
+      slug: input.slug ?? existing?.slug ?? '',
       existingId: existing?.id ?? null,
       existingName: existing?.name ?? '',
       existingSlug: existing?.slug ?? '',
+      changes,
     });
   }
 
   return preview;
+}
+
+function collectImportChanges(changes: CsvImportPreviewRow['changes'], label: string, before: unknown, after: unknown, date = false): void {
+  if (Object.is(before, after)) return;
+  if ((Array.isArray(before) || Array.isArray(after))
+      && (before == null || Array.isArray(before)) && (after == null || Array.isArray(after))) {
+    const previous = before ?? [];
+    const next = after ?? [];
+    for (let index = 0; index < Math.max(previous.length, next.length); index++) {
+      collectImportChanges(changes, `${label}[${index}]`, previous[index], next[index]);
+    }
+    return;
+  }
+  if (isPlainRecord(before) || isPlainRecord(after)) {
+    if ((before == null || isPlainRecord(before)) && (after == null || isPlainRecord(after))) {
+      const previous = before ?? {};
+      const next = after ?? {};
+      for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+        collectImportChanges(changes, label ? `${label}.${key}` : key, previous[key], next[key]);
+      }
+      return;
+    }
+  }
+  const display = (value: unknown): string => value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+  const previous = display(before);
+  const next = display(after);
+  if (previous !== next) changes.push({ label, before: previous, after: next, ...(date ? { date: true } : {}) });
 }
 
 function localizedName(lect: Lect, defaultLanguage: string): string {

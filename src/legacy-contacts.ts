@@ -108,19 +108,3 @@ export function matchLegacyContacts(entries: CsvRowEntry[], existing: CmsPage[],
   }
   return result;
 }
-
-export function legacyContactChanges(row: Row, existing: CmsPage, language: string): Array<{ label: string; before: string; after: string; conflict: boolean }> {
-  const changes: Array<{ label: string; before: string; after: string; conflict: boolean }> = [];
-  for (const [path, after] of Object.entries(row)) {
-    if (['id', 'page_type', '_eventuai_contact', '_import_columns'].includes(path) || path.startsWith('tag:')) continue;
-    let value: unknown = path === 'name' || path === 'slug' ? existing[path] : existing.lect;
-    if (path !== 'name' && path !== 'slug') {
-      for (const key of path.replace(/\[(\d+)\]/g, '.$1').split('.')) value = value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined;
-    }
-    const before = String(value ?? '');
-    if (before === after) continue;
-    const label = path.replace(new RegExp(`\\.${language}$`), '').replace(/\[(\d+)\]/g, (_match, index: string) => ` ${Number(index) + 1}`).replace(/[._]/g, ' ');
-    changes.push({ label, before, after, conflict: before.trim() !== '' });
-  }
-  return changes;
-}

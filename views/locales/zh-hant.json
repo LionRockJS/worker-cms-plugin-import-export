@@ -120,6 +120,9 @@
         "contact_format": "聯絡人檔案格式",
         "contact_format_auto": "自動識別（原生或舊版）",
         "contact_format_legacy": "舊版 Eventuai 聯絡人",
+        "change_import_mode": "更改模式",
+        "field_values_hidden": "您的權限不允許顯示個人資料，因此欄位值已隱藏。",
+        "no_field_changes": "沒有欄位變更",
         "review_field_changes": "檢視欄位變更",
         "replaces_existing": "僅限取代模式",
         "adds_missing": "填入空白欄位"

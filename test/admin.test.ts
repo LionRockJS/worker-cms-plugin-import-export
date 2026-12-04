@@ -25,17 +25,17 @@ function env() {
   return { CMS_URL: 'https://cms.local', PLUGIN_SECRET: SECRET, VIEWS: views, IMPORT_SESSIONS: sessions };
 }
 
-function adminRequest(path: string, userId = '1'): Request {
+function adminRequest(path: string, userId = '1', canRevealPii = false): Request {
   return new Request(`https://plugin.local${path}`, {
-    headers: { 'x-plugin-secret': SECRET, 'x-cms-user': JSON.stringify({ id: userId, role: 'admin' }) },
+    headers: { 'x-plugin-secret': SECRET, 'x-cms-user': JSON.stringify({ id: userId, role: 'admin', pii_reveal: canRevealPii }) },
   });
 }
 
-async function reviewContact(csv: string): Promise<string> {
+async function reviewContact(csv: string, mode = 'new-append'): Promise<string> {
   const request = adminRequest('/__plugin/admin/import/contact');
   const response = await worker.fetch(new Request(request, {
     method: 'POST',
-    body: new URLSearchParams({ csv }),
+    body: new URLSearchParams({ csv, action: mode }),
   }), env());
   return (await response.json() as { importId: string }).importId;
 }
@@ -180,6 +180,59 @@ describe('import confirmation passes', () => {
     }
   });
 
+  it.each([
+    ['new', 1, 0, undefined],
+    ['append', 0, 1, undefined],
+    ['new-append', 1, 1, undefined],
+    ['overwrite', 0, 1, 'After'],
+    ['new-overwrite', 1, 1, 'After'],
+    ['force-new', 2, 0, undefined],
+  ] as const)('reviews the actual changes for %s before confirming', async (mode, newCount, existingCount, newName) => {
+    const cmsFetch = vi.fn(async (input: string, init?: RequestInit) => {
+      const { pathname } = new URL(input);
+      if (pathname === '/__cms/content-meta') return Response.json(contactMeta);
+      if (pathname === '/__cms/pages') return Response.json({ pages: [{
+        id: 42, name: 'Before', slug: 'original', lect: { status: 'active' },
+        tags: [{ id: 8, name: 'Old tag', taxonomy: 'Industry', taxonomy_slug: 'industry' }],
+      }] });
+      if (pathname === '/__cms/tags/ensure') return Response.json({ tags: [{ taxonomy: 'industry', name: 'New tag', id: 9 }] });
+      if (pathname === '/__cms/pages/42') return Response.json({ page: JSON.parse(String(init?.body)) });
+      if (pathname === '/__cms/pages/batch') return Response.json({ created: JSON.parse(String(init?.body)).pages, errors: [] });
+      throw new Error(`Unexpected CMS route ${pathname}`);
+    });
+    vi.stubGlobal('fetch', cmsFetch);
+    try {
+      const request = adminRequest('/__plugin/admin/import/contact', '1', true);
+      const response = await worker.fetch(new Request(request, {
+        method: 'POST',
+        body: new URLSearchParams({ csv: 'id,name,status,tag:Industry\n42,After,,New tag\n,New,draft,New tag', action: mode }),
+      }), env());
+      const preview = await response.json() as { importId: string; existingRows: Array<{ changes: unknown[] }>; newRows: Array<{ changes: unknown[] }> };
+      expect(preview).toMatchObject({ newCount, existingCount, selectedMode: { value: mode } });
+      if (newCount) {
+        expect(preview.newRows.at(-1)?.changes).toContainEqual({ label: 'status', before: '', after: 'draft' });
+      }
+      if (existingCount) {
+        const changes = preview.existingRows[0].changes;
+        expect(changes).toContainEqual({ label: 'tag:Industry', before: 'Old tag', after: newName ? 'New tag' : 'New tag; Old tag' });
+        if (newName) {
+          expect(changes).toContainEqual({ label: 'name', before: 'Before', after: newName });
+          expect(changes).toContainEqual({ label: 'status', before: 'active', after: '' });
+        } else {
+          expect(changes).toEqual([{ label: 'tag:Industry', before: 'Old tag', after: 'New tag; Old tag' }]);
+        }
+      }
+      const otherMode = mode === 'force-new' ? 'new' : 'force-new';
+      const rejected = await confirmImport(preview.importId, { action: otherMode });
+      expect(await rejected.json()).toMatchObject({ messageKey: 'import-export.views.error.import_session_review_required' });
+      expect(cmsFetch.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
+      const confirmed = await confirmImport(preview.importId);
+      expect(decodeURIComponent(confirmed.headers.get('location')!)).toContain(`${newCount} created, ${existingCount} updated`);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('blocks a concurrent or interrupted confirmation from replaying a CMS write', async () => {
     let signalWrite!: () => void;
     let rejectWrite!: (error: Error) => void;
@@ -194,7 +247,7 @@ describe('import confirmation passes', () => {
     });
     vi.stubGlobal('fetch', cmsFetch);
     try {
-      const importId = await reviewContact('name\nAda');
+      const importId = await reviewContact('name\nAda', 'force-new');
       const first = confirmImport(importId, { action: 'force-new' });
       await writeStarted;
       const concurrent = await confirmImport(importId, { action: 'force-new' });
@@ -232,7 +285,7 @@ describe('import confirmation passes', () => {
       throw new Error(`Unexpected CMS request ${pathname}`);
     });
     try {
-      const importId = await reviewContact(csv);
+      const importId = await reviewContact(csv, 'force-new');
       const first = await confirmImport(importId, { action: 'force-new' });
       expect(first.headers.get('x-cms-view-path')).toBe('/templates/import-progress.json');
       const progress = await first.json();
@@ -280,7 +333,7 @@ describe('import confirmation passes', () => {
       throw new Error(`Unexpected CMS request ${url.pathname}`);
     });
     try {
-      const importId = await reviewContact(csv);
+      const importId = await reviewContact(csv, 'overwrite');
       const first = await confirmImport(importId, { action: 'overwrite' });
       expect(first.headers.get('x-cms-view-path')).toBe('/templates/import-progress.json');
       expect(await first.json()).toMatchObject({ autoImport: true, offset: 2, totalRows: 4, updated: 2 });
@@ -317,7 +370,7 @@ describe('import confirmation passes', () => {
       throw new Error(`Unexpected CMS request ${pathname}`);
     });
     try {
-      const importId = await reviewContact(csv);
+      const importId = await reviewContact(csv, 'force-new');
       const first = await confirmImport(importId, { action: 'force-new' });
       expect(first.headers.get('x-cms-view-path')).toBe('/templates/import-progress.json');
       expect(await first.json()).toMatchObject({ offset: 100, totalRows: 101, created: 100 });
@@ -381,10 +434,13 @@ describe('import confirmation passes', () => {
     const fetchCms = vi.fn(async () => Response.json(contactMeta));
     vi.stubGlobal('fetch', fetchCms);
     try {
-      const importId = await reviewContact('name,tag:Interest\nAda,Photography');
-      const confirmed = await confirmImport(importId, { action: 'append' });
-      expect(decodeURIComponent(confirmed.headers.get('location')!)).toContain('0 created, 0 updated, 1 skipped');
-      expect(fetchCms).toHaveBeenCalledTimes(2);
+      const request = adminRequest('/__plugin/admin/import/contact');
+      const preview = await worker.fetch(new Request(request, {
+        method: 'POST',
+        body: new URLSearchParams({ csv: 'name,tag:Interest\nAda,Photography', action: 'append' }),
+      }), env());
+      expect(await preview.json()).toMatchObject({ importId: '', skippedCount: 1, hasMissingTaxonomies: false });
+      expect(fetchCms).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -410,7 +466,7 @@ describe('import confirmation passes', () => {
       throw new Error(`Unexpected CMS request ${pathname}`);
     });
     try {
-      const importId = await reviewContact('id,name,tag:Interest\n42,Ada,Photography');
+      const importId = await reviewContact('id,name,tag:Interest\n42,Ada,Photography', 'append');
       const first = await confirmImport(importId, { action: 'append' });
       expect(await first.json()).toMatchObject({ message: expect.stringContaining('Update the destination CMS') });
 

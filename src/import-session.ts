@@ -21,13 +21,13 @@ interface Confirmation {
   pageType: string;
   importId: string;
   offset: number;
-  mode: CsvImportMode;
+  mode?: string;
 }
 
 export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
   #running = false;
 
-  async stage(csv: string): Promise<void> {
+  async stage(csv: string, mode: CsvImportMode): Promise<void> {
     const storage = this.ctx.storage;
     const expiresAt = Date.now() + SESSION_TTL_MS;
     const bytes = new TextEncoder().encode(csv);
@@ -37,7 +37,7 @@ export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
       for (let i = 0; i < chunks; i++) {
         storage.kv.put(`csv:${i}`, bytes.slice(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES));
       }
-      storage.kv.put('session', { expiresAt, chunks } satisfies Session);
+      storage.kv.put('session', { expiresAt, chunks, mode } satisfies Session);
     });
   }
 
@@ -52,6 +52,7 @@ export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
     if (session.progress && (!session.chunks || offset !== session.progress.offset)) {
       return importProgressView(views, pageType, importId, session.progress);
     }
+    if (!session.mode || (input.mode !== undefined && input.mode !== session.mode)) return importSessionErrorView(views, 'review_required');
     if (offset !== (session.progress?.offset ?? 0)) return importSessionErrorView(views, 'review_required');
 
     this.#running = true;
@@ -66,7 +67,7 @@ export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
       }
       csv += decoder.decode();
       const cms = new CmsClient(input).actAs(input.userId);
-      const mode = session.mode ?? input.mode;
+      const mode = session.mode;
       const progress = await applyImportPass(cms, pageType, csv, mode, session.progress, async () => {
         if (session.writing) return;
         // If the Worker loses the response to a CMS write, replaying this pass

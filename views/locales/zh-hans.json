@@ -120,6 +120,9 @@
         "contact_format": "联系人文件格式",
         "contact_format_auto": "自动识别（原生或旧版）",
         "contact_format_legacy": "旧版 Eventuai 联系人",
+        "change_import_mode": "更改模式",
+        "field_values_hidden": "您的权限不允许显示个人资料，因此字段值已隐藏。",
+        "no_field_changes": "没有字段变更",
         "review_field_changes": "查看字段变更",
         "replaces_existing": "仅限替换模式",
         "adds_missing": "填入空白字段"

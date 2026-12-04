@@ -126,7 +126,7 @@ describe('legacy contact upload workflow', () => {
   it.each(['new', 'append', 'new-append', 'overwrite', 'new-overwrite', 'force-new'])('preserves existing mode semantics for legacy rows: %s', async mode => {
     const f = setup([person(1, { first_name: { en: 'Ada' }, last_name: { en: 'Lovelace' }, source: 'A', position: [{ email: 'keep@example.com' }] })]);
     const csv = 'first_name,last_name,source,email_work_1\nAda,Lovelace,A,replace@example.com\nGrace,Hopper,A,grace@example.com\n';
-    const preview = await worker.fetch(request('', new URLSearchParams({ csv })), options); const data = await preview.json() as { importId: string };
+    const preview = await worker.fetch(request('', new URLSearchParams({ csv, action: mode })), options); const data = await preview.json() as { importId: string };
     const response = await worker.fetch(request('/confirm', new URLSearchParams({ import_id: data.importId, action: mode })), options);
     expect(response.status).toBe(302);
     expect(f.pages).toHaveLength(mode === 'force-new' ? 3 : ['append', 'overwrite'].includes(mode) ? 1 : 2);
@@ -146,6 +146,7 @@ it('keeps sheet-specific absent columns distinct from explicit blanks during rep
   utils.book_append_sheet(wb, utils.aoa_to_sheet([['contact_id', 'first_name', 'last_name', 'email_work_1'], ['1', 'Ada', 'Lovelace', '']]), 'Ada');
   utils.book_append_sheet(wb, utils.aoa_to_sheet([['contact_id', 'first_name', 'last_name', 'title_1'], ['2', 'Grace', 'Hopper', 'Admiral']]), 'Grace');
   const form = new FormData(); form.set('file', new File([write(wb, { type: 'array', bookType: 'xlsx' })], 'contacts.xlsx'));
+  form.set('action', 'overwrite');
   const preview = await worker.fetch(request('', form), options); const data = await preview.json() as { importId: string };
   expect((await worker.fetch(request('/confirm', new URLSearchParams({ import_id: data.importId, action: 'overwrite' })), options)).status).toBe(302);
   expect(f.pages[0].lect).toMatchObject({ position: [{ email: '', title: { en: 'Preserve title' } }] });
@@ -155,7 +156,7 @@ it('keeps sheet-specific absent columns distinct from explicit blanks during rep
 it('continues a large legacy contact update without reapplying earlier rows', async () => {
   const f = setup(Array.from({ length: 45 }, (_, i) => person(i + 1, { first_name: { en: 'Ada' }, last_name: { en: 'Lovelace' }, position: [{}] })));
   const csv = 'contact_id,first_name,last_name,email_work_1\n' + Array.from({ length: 45 }, (_, i) => `${i + 1},Ada,Lovelace,user${i}@example.com`).join('\n');
-  const review = await worker.fetch(request('', new URLSearchParams({ csv })), options);
+  const review = await worker.fetch(request('', new URLSearchParams({ csv, action: 'append' })), options);
   const { importId } = await review.json() as { importId: string };
   const response = await worker.fetch(request('/confirm', new URLSearchParams({ import_id: importId, action: 'append' })), options);
   const data = await response.json() as { importId: string; offset: number };
@@ -167,9 +168,9 @@ it('continues a large legacy contact update without reapplying earlier rows', as
 
 it('previews conflicting field values without writing and rejects truncated/encoded vCards', async () => {
   const f = setup([person(1, { first_name: { en: 'Ada' }, last_name: { en: 'Lovelace' }, position: [{ email: 'old@example.com' }] })]);
-  const response = await worker.fetch(request('', new URLSearchParams({ csv: 'contact_id,first_name,last_name,email_work_1\n1,Ada,Lovelace,new@example.com\n' })), options);
-  const data = await response.json() as { existingRows: Array<{ changes: Array<{ before: string; after: string; conflict: boolean }> }> };
-  expect(data.existingRows[0].changes).toContainEqual(expect.objectContaining({ before: 'old@example.com', after: 'new@example.com', conflict: true }));
+  const response = await worker.fetch(request('', new URLSearchParams({ action: 'overwrite', csv: 'contact_id,first_name,last_name,email_work_1\n1,Ada,Lovelace,new@example.com\n' })), options);
+  const data = await response.json() as { existingRows: Array<{ changes: Array<{ label: string; before: string; after: string }> }> };
+  expect(data.existingRows[0].changes).toContainEqual(expect.objectContaining({ label: 'position[0].email', before: 'old@example.com', after: 'new@example.com' }));
   expect(f.writes).toHaveLength(0);
   expect(() => vcardRows('BEGIN:VCARD\nFN:Ada')).toThrow(/END:VCARD/);
   expect(() => vcardRows('BEGIN:VCARD\nFN;ENCODING=QUOTED-PRINTABLE:=41da\nEND:VCARD')).toThrow(/UTF-8/);
