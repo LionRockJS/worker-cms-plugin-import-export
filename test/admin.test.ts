@@ -57,6 +57,15 @@ const contactMeta = {
   taxonomies: [{ name: 'Industry', slug: 'industry' }],
 };
 
+it('keeps every digit of long workbook numbers Excel would show in scientific notation', async () => {
+  const { utils, write } = await import('xlsx');
+  const book = utils.book_new();
+  utils.book_append_sheet(book, utils.aoa_to_sheet([['name', 'phone'], ['Jenny', 447702358205], ['Ada', 85228783300], ['Half', 1.5]]), 'VIP');
+  const files = new ImportFiles({} as ExecutionContext, env());
+  const result = await files.readWorkbook('guests.xlsx', write(book, { type: 'array', bookType: 'xlsx' }));
+  expect(result).toEqual({ sheets: [{ name: 'VIP', rows: [['name', 'phone'], ['Jenny', '447702358205'], ['Ada', '85228783300'], ['Half', '1.5']] }] });
+});
+
 it('isolates sources staged for other import plugins by tenant, user, plugin, and target', async () => {
   const files = new ImportFiles({} as ExecutionContext, env());
   const scope = { tenant: 'https://cms.local', plugin: 'events', user: '7', target: 'events/42' };
