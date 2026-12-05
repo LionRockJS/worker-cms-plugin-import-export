@@ -10,6 +10,7 @@ import {
   csvPathSpecs,
   csvRowsToObjects,
   groupEntriesByType,
+  maskSensitiveChanges,
   matchImportTargets,
   parseContentTypeSetupImport,
   parseCsv,
@@ -231,6 +232,38 @@ describe('import classify', () => {
     expect(preview).toHaveLength(2);
     expect(preview[0]).toMatchObject({ action: 'create', name: 'New Page', slug: 'new-page', pageType: 'default' });
     expect(preview[1]).toMatchObject({ action: 'update', existingId: 7 });
+  });
+
+  it('masks only personal-data changes for a user without PII reveal', () => {
+    const existing = [page({ id: 7, slug: 'seven', name: 'Seven', lect: { status: 'live', summary: { en: 'Old secret' } } })];
+    const rows = csvRowsToObjects(parseCsv('slug,status,summary.en\nseven,draft,New secret\n'));
+    const { entries } = resolveImportEntries(meta, rows, 'default');
+    const targets = matchImportTargets(entries, existing);
+    const changesFor = (sensitive: ContentMeta['sensitive_fields'], canRevealPii: boolean) =>
+      previewImportRows({ ...meta, sensitive_fields: sensitive }, entries, targets, 'new-overwrite', canRevealPii)[0].changes;
+
+    expect(changesFor({ default: ['summary'] }, false)).toEqual(expect.arrayContaining([
+      { label: 'status', before: 'live', after: 'draft' },
+      { label: 'summary.en', before: '***', after: '***' },
+    ]));
+    expect(changesFor({ default: ['summary'] }, true)).toContainEqual({ label: 'summary.en', before: 'Old secret', after: 'New secret' });
+    // A host that does not report sensitive fields: every lect value is masked.
+    expect(changesFor(undefined, false)).toContainEqual({ label: 'status', before: '***', after: '***' });
+  });
+
+  it('masks item fields, their parents, and keeps blank values blank', () => {
+    const changes = [
+      { label: 'email[1].email', before: '', after: 'ada@example.com' },
+      { label: 'email', before: 'old', after: '[]' },
+      { label: 'email[0].label', before: 'Work', after: 'Home' },
+      { label: 'organization', before: 'Acme', after: 'Beta' },
+    ];
+    expect(maskSensitiveChanges(changes, { contact: ['email[*].email'] }, 'contact')).toEqual([
+      { label: 'email[1].email', before: '', after: '***' },
+      { label: 'email', before: '***', after: '***' },
+      { label: 'email[0].label', before: 'Work', after: 'Home' },
+      { label: 'organization', before: 'Acme', after: 'Beta' },
+    ]);
   });
 
   it("honors each row's page_type column over the import page's type", () => {

@@ -256,6 +256,30 @@ describe('import confirmation passes', () => {
     }
   });
 
+  it('shows field changes to a user without PII reveal, masking personal data', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const { pathname } = new URL(input);
+      if (pathname === '/__cms/content-meta') return Response.json({ ...contactMeta, sensitive_fields: { contact: ['email[*].email'] } });
+      if (pathname === '/__cms/pages') return Response.json({ pages: [{ id: 42, name: 'Ada', slug: 'ada', lect: { status: 'active', email: [{ email: 'old@example.com' }] } }] });
+      throw new Error(`Unexpected CMS route ${pathname}`);
+    }));
+    try {
+      const response = await worker.fetch(new Request(adminRequest('/__plugin/admin/import/contact', '1', false), {
+        method: 'POST',
+        body: new URLSearchParams({ csv: 'id,status,email[0].email\n42,draft,new@example.com', action: 'overwrite' }),
+      }), env());
+      const preview = await response.json() as { canRevealPii: boolean; existingRows: Array<{ changes: unknown[] }> };
+      expect(preview.canRevealPii).toBe(false);
+      expect(preview.existingRows[0].changes).toEqual(expect.arrayContaining([
+        { label: 'status', before: 'active', after: 'draft' },
+        { label: 'email[0].email', before: '***', after: '***' },
+      ]));
+      expect(JSON.stringify(preview)).not.toContain('example.com');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('blocks a concurrent or interrupted confirmation from replaying a CMS write', async () => {
     let signalWrite!: () => void;
     let rejectWrite!: (error: Error) => void;

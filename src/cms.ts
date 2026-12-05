@@ -59,6 +59,8 @@ export interface ContentMeta {
   default_language: string;
   taxonomies: Array<{ name: string; slug: string }>;
   path_specs: Record<string, Array<{ path: string; kind: BlueprintPathKind }>>;
+  /** PII/PHI lect paths per type (e.g. `email[*].email`). Absent on hosts that predate it. */
+  sensitive_fields?: Record<string, string[]>;
   /** Present when the host exposes raw definitions for cross-environment setup. */
   page_type_definitions?: Record<string, ContentTypeDefinition>;
   block_type_definitions?: Record<string, BlockTypeDefinition>;

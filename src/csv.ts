@@ -1086,17 +1086,19 @@ export function previewImportRows(
       : prepareCreateFromRow(meta, pageType, row, pathSpecs, ensuredTags);
 
     const changes: CsvImportPreviewRow['changes'] = [];
-    if (canRevealPii) {
-      for (const field of ['name', 'slug', 'weight', 'start', 'end', 'timezone'] as const) {
-        if (field in input) collectImportChanges(changes, field, existing?.[field], input[field], field === 'start' || field === 'end');
-      }
-      if (input.lect) collectImportChanges(changes, '', existing?.lect, input.lect);
-      if (input.tags) {
-        const before = pageTagGroups(existing?.tags);
-        const after = pageTagGroups(input.tags.map(id => tagsById.get(id)!));
-        for (const taxonomy of new Set([...Object.keys(before), ...Object.keys(after)])) {
-          collectImportChanges(changes, `tag:${taxonomy}`, before[taxonomy]?.sort().join('; '), after[taxonomy]?.sort().join('; '));
-        }
+    for (const field of ['name', 'slug', 'weight', 'start', 'end', 'timezone'] as const) {
+      if (field in input) collectImportChanges(changes, field, existing?.[field], input[field], field === 'start' || field === 'end');
+    }
+    if (input.lect) {
+      const lectChanges: CsvImportPreviewRow['changes'] = [];
+      collectImportChanges(lectChanges, '', existing?.lect, input.lect);
+      changes.push(...(canRevealPii ? lectChanges : maskSensitiveChanges(lectChanges, meta.sensitive_fields, pageType)));
+    }
+    if (input.tags) {
+      const before = pageTagGroups(existing?.tags);
+      const after = pageTagGroups(input.tags.map(id => tagsById.get(id)!));
+      for (const taxonomy of new Set([...Object.keys(before), ...Object.keys(after)])) {
+        collectImportChanges(changes, `tag:${taxonomy}`, before[taxonomy]?.sort().join('; '), after[taxonomy]?.sort().join('; '));
       }
     }
 
@@ -1114,6 +1116,30 @@ export function previewImportRows(
   }
 
   return preview;
+}
+
+/** Shown in place of a personal-data value the user may not reveal. */
+export const MASKED_VALUE = '***';
+
+/**
+ * Masks lect changes on the host's PII/PHI paths for this page type. A change
+ * whose path contains a sensitive field, or sits inside one, is masked; a host
+ * that does not report sensitive fields gets every lect value masked.
+ */
+export function maskSensitiveChanges(
+  changes: CsvImportPreviewRow['changes'],
+  sensitiveFields: Record<string, string[]> | undefined,
+  pageType: string,
+): CsvImportPreviewRow['changes'] {
+  const paths = sensitiveFields?.[pageType] ?? [];
+  const sensitive = (label: string) => {
+    if (!sensitiveFields) return true;
+    const path = label.replace(/\[\d+\]/g, '[*]');
+    return paths.some(field => path === field || path.startsWith(`${field}.`) || path.startsWith(`${field}[`)
+      || field.startsWith(`${path}.`) || field.startsWith(`${path}[`));
+  };
+  const mask = (value: string) => value ? MASKED_VALUE : value;
+  return changes.map(change => sensitive(change.label) ? { ...change, before: mask(change.before), after: mask(change.after) } : change);
 }
 
 function collectImportChanges(changes: CsvImportPreviewRow['changes'], label: string, before: unknown, after: unknown, date = false): void {

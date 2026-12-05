@@ -121,7 +121,7 @@
         "contact_format_auto": "Detect automatically (native or legacy)",
         "contact_format_legacy": "Legacy Eventuai contacts",
         "change_import_mode": "Change mode",
-        "field_values_hidden": "Field values are hidden because your access does not include revealing personal data.",
+        "field_values_hidden": "Personal data is masked (***) because your access does not include revealing it. Other field changes are shown.",
         "no_field_changes": "No field changes",
         "review_field_changes": "Review field changes",
         "replaces_existing": "replace modes only",
