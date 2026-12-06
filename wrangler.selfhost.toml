@@ -1,0 +1,33 @@
+# Self-hosted config: run this plugin on the same server as a self-hosted CMS
+# on plain workerd (`npm run selfhost:build`, then `npm run selfhost`). See
+# README "Self-host next to the CMS". Never `wrangler deploy` this file.
+name = "worker-cms-plugin-import-export"
+main = "src/index.ts"
+compatibility_date = "2026-07-14"
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+
+[assets]
+directory = "./views"
+binding = "VIEWS"
+run_worker_first = true
+
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+
+[[durable_objects.bindings]]
+name = "IMPORT_SESSIONS"
+class_name = "ImportSession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ImportSession"]
+
+# Stored on disk in .wrangler/state/v3. Keep this id: the tenant record copied
+# with `wrangler kv key put --local -c wrangler.selfhost.toml` lands under it.
+[[kv_namespaces]]
+binding = "TENANTS"
+id = "670534eb39bc49c2b0cbbfa931df90d7"
+
+[vars]
+# Only the listed CMS origin(s) may enroll through Admin → Plugins → Connect.
+# TENANT_ENROLL_ORIGINS = "https://cms.example.com"
