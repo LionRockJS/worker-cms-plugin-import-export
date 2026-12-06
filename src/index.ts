@@ -57,7 +57,7 @@ export default {
     // Plugin-owned view templates, served to the CMS's composite view resolver.
     if (path.startsWith('/__plugin/views/')) {
       const assetPath = path.slice('/__plugin/views'.length) || '/';
-      return serveViewAsset(env.VIEWS, assetPath);
+      return serveViewAsset(env.VIEWS, assetPath, { bareLiquidSnippets: true });
     }
 
     if (path.startsWith('/__plugin/admin')) {

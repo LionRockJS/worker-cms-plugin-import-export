@@ -79,7 +79,7 @@ export async function handleAdmin(request: Request, env: AdminEnv, url: URL): Pr
   // Browser-fetched client-view files: the host proxies
   // /admin/plugins/import-export/views/* here as /__plugin/admin/views/*.
   if (segments[0] === 'views') {
-    return serveViewAsset(env.VIEWS, `/${segments.slice(1).join('/')}`);
+    return serveViewAsset(env.VIEWS, `/${segments.slice(1).join('/')}`, { bareLiquidSnippets: true });
   }
   if (segments[0] === 'assets') {
     return serveViewAsset(env.VIEWS, `/${segments.join('/')}`);

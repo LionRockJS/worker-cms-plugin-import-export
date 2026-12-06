@@ -534,6 +534,14 @@ describe('import confirmation passes', () => {
     }
   });
 
+  it('serves bare Liquid snippet names from views/snippets/', async () => {
+    for (const path of ['/__plugin/admin/views/import-field-changes.liquid', '/__plugin/views/import-field-changes.liquid']) {
+      const response = await worker.fetch(adminRequest(path), env());
+      expect(response.status, path).toBe(200);
+      expect(await response.text()).toContain('import-export.views.import.review_field_changes');
+    }
+  });
+
   it('has no inline styles or <style> blocks in admin Liquid views (CSP compliance)', async () => {
     const { readdir, readFile } = await import('node:fs/promises');
     const { fileURLToPath } = await import('node:url');
