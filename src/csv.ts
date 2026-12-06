@@ -181,10 +181,20 @@ function normalizeCsvCell(value: string): string {
 
 export function csvRowsToObjects(rows: string[][]): Array<Record<string, string>> {
   const [headers = [], ...dataRows] = rows;
-  return dataRows.map((row) => Object.fromEntries(headers.map((header, index) => [
-    header.trim().replace(/^﻿/, ''),
-    row[index] ?? '',
-  ])));
+  const normalized = headers.map((header) => header.trim().replace(/^﻿/, ''));
+  return dataRows.map((row) => {
+    const obj: Record<string, string> = {};
+    for (let index = 0; index < normalized.length; index++) {
+      const key = normalized[index];
+      const value = row[index] ?? '';
+      // Keep the first non-empty value if a CSV contains duplicate headers
+      // (e.g. an older export that had both metadata `id` and lect `id`).
+      if (!(key in obj) || (obj[key] === '' && value !== '')) {
+        obj[key] = value;
+      }
+    }
+    return obj;
+  });
 }
 
 function splitListValue(value: string): string[] {
@@ -214,6 +224,22 @@ export function csvRowHasValues(row: Record<string, string>): boolean {
 
 // ── Path specs ───────────────────────────────────────────────────────────────
 
+/** Fixed page-metadata columns always emitted at the start of every CSV export. */
+const EXPORT_METADATA_HEADERS = [
+  'id',
+  'uuid',
+  'name',
+  'slug',
+  'weight',
+  'start',
+  'end',
+  'timezone',
+  'page_type',
+  'block_type',
+] as const;
+
+const EXPORT_METADATA_HEADER_SET = new Set<string>(EXPORT_METADATA_HEADERS);
+
 /** Blueprint-declared columns for a page type, localized paths expanded per language. */
 export function csvPathSpecs(meta: ContentMeta, pageTypes: string[], includeLegacyLocalized = false): CsvPathSpec[] {
   const seen = new Set<string>();
@@ -223,6 +249,7 @@ export function csvPathSpecs(meta: ContentMeta, pageTypes: string[], includeLega
       if (seen.has(spec.path)) continue;
       seen.add(spec.path);
       if (spec.kind !== 'localized') {
+        if (EXPORT_METADATA_HEADER_SET.has(spec.path)) continue;
         specs.push({ header: spec.path, sourcePath: spec.path, kind: spec.kind });
         continue;
       }
@@ -254,9 +281,10 @@ export function csvImportPathSpecs(
 ): CsvPathSpec[] {
   const specs = csvPathSpecs(meta, pageTypes, includeLegacyLocalized);
   const seen = new Set(specs.map((spec) => spec.header));
-  const reserved = new Set([
-    'id', 'uuid', 'name', 'slug', 'weight', 'start', 'end', 'timezone',
-    'page_type', 'block_type', '_eventuai_contact', '_import_columns',
+  const reserved = new Set<string>([
+    ...EXPORT_METADATA_HEADERS,
+    '_eventuai_contact',
+    '_import_columns',
   ]);
 
   for (const rawHeader of headers) {
@@ -289,6 +317,7 @@ export function exportCsvPathSpecs(meta: ContentMeta, pageTypes: string[], lects
   const specs = new Map<string, CsvPathSpec>();
   for (const spec of csvPathSpecs(meta, pageTypes)) specs.set(spec.header, spec);
   for (const lect of lects) collectDataCsvPathSpecs(meta, lect, '', specs);
+  for (const reserved of EXPORT_METADATA_HEADERS) specs.delete(reserved);
   return Array.from(specs.values());
 }
 
@@ -847,16 +876,7 @@ export function buildContentTypeSetupExport(meta: ContentMeta, pages: CmsPage[])
 
 export function exportHeaders(pathColumns: CsvPathSpec[], taxonomies: Array<{ name: string }>): string[] {
   return [
-    'id',
-    'uuid',
-    'name',
-    'slug',
-    'weight',
-    'start',
-    'end',
-    'timezone',
-    'page_type',
-    'block_type',
+    ...EXPORT_METADATA_HEADERS,
     ...pathColumns.map((spec) => spec.header),
     ...taxonomies.map((taxonomy) => `tag:${taxonomy.name}`),
   ];

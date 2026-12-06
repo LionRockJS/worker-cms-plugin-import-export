@@ -74,6 +74,17 @@ describe('CSV parsing and formatting (ported from the host)', () => {
     expect(csvRowsToObjects([['name', 'slug'], ['About', 'about']])).toEqual([{ name: 'About', slug: 'about' }]);
   });
 
+  it('keeps the first non-empty value when a CSV has duplicate headers', () => {
+    expect(csvRowsToObjects([
+      ['id', 'name', 'id'],
+      ['42', 'Charlie', ''],
+      ['', 'Fallback', '99'],
+    ])).toEqual([
+      { id: '42', name: 'Charlie' },
+      { id: '99', name: 'Fallback' },
+    ]);
+  });
+
   it('formats CSV cells, escaping and protecting numeric strings', () => {
     expect(csvFormatValue(null)).toBe('');
     expect(csvFormatValue('plain')).toBe('plain');
@@ -141,6 +152,38 @@ describe('export', () => {
     expect(row[headers.indexOf('page_type')]).toBe('default');
     expect(row[headers.indexOf('block_type')]).toBe('hero; text');
     expect(row[headers.indexOf('tag:Topic')]).toBe('News');
+  });
+
+  it('does not emit duplicate metadata columns when a blueprint or lect contains id', () => {
+    const contactMeta: ContentMeta = {
+      ...meta,
+      page_types: ['contact'],
+      path_specs: {
+        contact: [
+          { path: 'id', kind: 'scalar' },
+          { path: 'first_name', kind: 'localized' },
+          { path: 'source', kind: 'scalar' },
+        ],
+      },
+    };
+    const pages = [
+      page({
+        id: 23033607530891,
+        page_type: 'contact',
+        name: 'Admin Team',
+        slug: 'staff-admin',
+        lect: { id: '23033607530891', slug: 'old-slug', first_name: { en: 'Admin' }, source: 'crm' },
+      }),
+    ];
+    const csv = buildExportCsv(contactMeta, pages, ['contact']);
+    const [headers, row] = parseCsv(csv.replace(/^﻿/, ''));
+    expect(headers.filter((header) => header === 'id')).toEqual(['id']);
+    expect(headers.filter((header) => header === 'slug')).toEqual(['slug']);
+    expect(new Set(headers).size).toBe(headers.length);
+    expect(row[headers.indexOf('id')]).toBe('23033607530891');
+    expect(row[headers.indexOf('slug')]).toBe('staff-admin');
+    expect(row[headers.indexOf('first_name.en')]).toBe('Admin');
+    expect(row[headers.indexOf('source')]).toBe('crm');
   });
 
   it('lists unique structured block types and exports their observed fields for setup', () => {
