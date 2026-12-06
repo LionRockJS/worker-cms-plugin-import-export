@@ -20,6 +20,7 @@ import {
   resolveImportEntries,
 } from '../src/csv';
 import { tagKey, type CmsPage, type ContentMeta } from '../src/cms';
+import { parseImportCsv } from '../src/import-upload';
 
 const meta: ContentMeta = {
   page_types: ['default'],
@@ -67,6 +68,10 @@ describe('CSV parsing and formatting (ported from the host)', () => {
     expect(parseCsv('id,weight\n="0007",="3"')).toEqual([
       ['id', 'weight'],
       ['0007', '3'],
+    ]);
+    expect(parseImportCsv('id,weight,timezone,eur,month\n="23263240600113",="5",="+0800",="10",="2026-10"')).toEqual([
+      ['id', 'weight', 'timezone', 'eur', 'month'],
+      ['23263240600113', '5', '+0800', '10', '2026-10'],
     ]);
   });
 

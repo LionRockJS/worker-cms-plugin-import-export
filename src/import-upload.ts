@@ -11,7 +11,8 @@ export function parseImportCsv(text: string): string[][] {
   const rows: string[][] = []; let row: string[] = []; let value = ''; let quoted = false;
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
-    if (char === '"') { if (quoted && text[i + 1] === '"') { value += '"'; i++; } else quoted = !quoted; }
+    if (!quoted && char === '=' && value === '' && text[i + 1] === '"') { quoted = true; i++; }
+    else if (char === '"') { if (quoted && text[i + 1] === '"') { value += '"'; i++; } else quoted = !quoted; }
     else if (!quoted && char === ',') { row.push(value); value = ''; }
     else if (!quoted && (char === '\n' || char === '\r')) {
       if (char === '\r' && text[i + 1] === '\n') i++;

@@ -69,9 +69,9 @@ it('keeps every digit of long workbook numbers Excel would show in scientific no
 it('isolates sources staged for other import plugins by tenant, user, plugin, and target', async () => {
   const files = new ImportFiles({} as ExecutionContext, env());
   const scope = { tenant: 'https://cms.local', plugin: 'events', user: '7', target: 'events/42' };
-  const source = 'Name,Source No.\nAda,001';
+  const source = 'Name,Source No.,Month\nAda,="001",="2026-10"';
   expect(await files.readWorkbook('guests.csv', await new Blob([source]).arrayBuffer())).toEqual({
-    sheets: [{ name: '', rows: [['Name', 'Source No.'], ['Ada', '001']] }],
+    sheets: [{ name: '', rows: [['Name', 'Source No.', 'Month'], ['Ada', '001', '2026-10']] }],
   });
   await expect(files.readWorkbook('guests.txt', new ArrayBuffer(0))).resolves.toHaveProperty('error');
   const id = await files.stageSource(scope, source);
