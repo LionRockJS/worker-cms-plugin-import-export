@@ -533,4 +533,18 @@ describe('import confirmation passes', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('has no inline styles or <style> blocks in admin Liquid views (CSP compliance)', async () => {
+    const { readdir, readFile } = await import('node:fs/promises');
+    const { fileURLToPath } = await import('node:url');
+    for (const dir of ['sections', 'snippets']) {
+      const dirPath = fileURLToPath(new URL(`../views/${dir}/`, import.meta.url).href);
+      const files = (await readdir(dirPath)).filter((name) => name.endsWith('.liquid'));
+      for (const file of files) {
+        const content = await readFile(`${dirPath}${file}`, 'utf8');
+        expect(content, `${dir}/${file} must not contain <style>`).not.toMatch(/<style\b/i);
+        expect(content, `${dir}/${file} must not contain inline style=`).not.toMatch(/\bstyle\s*=/i);
+      }
+    }
+  });
 });

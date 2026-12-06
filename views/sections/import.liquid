@@ -48,108 +48,96 @@
       {% endunless %}
 
       <div class="space-y-6">
-        <style>
-          #import-new-pages:has(#import-new-pages-toggle:not(:checked)) #import-new-pages-table,
-          #import-existing-pages:has(#import-existing-pages-toggle:not(:checked)) #import-existing-pages-table { display: none; }
-        </style>
         <section id="import-new-pages" class="min-w-0">
-          <div class="mb-2 flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              {% if hasNewRows %}
-                <input type="checkbox" id="import-new-pages-toggle" aria-controls="import-new-pages-table"
-                       {% if newCount <= 10 %}checked{% endif %}
-                       class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500">
-              {% endif %}
-              <h3 class="text-sm font-semibold uppercase tracking-wider text-gray-500">
-                {% if hasNewRows %}
-                  <label for="import-new-pages-toggle" class="cursor-pointer">{{ "import-export.views.import.new_pages" | t }}</label>
-                {% else %}
-                  {{ "import-export.views.import.new_pages" | t }}
-                {% endif %}
-              </h3>
-            </div>
-            <span class="text-sm text-gray-500">{{ newCount }}</span>
-          </div>
           {% if hasNewRows %}
-            <div id="import-new-pages-table" class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
-              <table class="w-full min-w-[560px] text-left">
-                <thead class="bg-gray-50">
-                  <tr>
-                    <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.csv_row" | t }}</th>
-                    {% if showTypeColumn %}<th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.type" | t }}</th>{% endif %}
-                    <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.page" | t }}</th>
-                    <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.slug" | t }}</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-gray-100">
-                  {% for row in newRows %}
+            <div class="flex flex-wrap items-center gap-2">
+              <input type="checkbox" id="import-new-pages-toggle" aria-controls="import-new-pages-table"
+                     {% if newCount <= 10 %}checked{% endif %}
+                     class="peer h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500">
+              <h3 class="text-sm font-semibold uppercase tracking-wider text-gray-500">
+                <label for="import-new-pages-toggle" class="cursor-pointer">{{ "import-export.views.import.new_pages" | t }}</label>
+              </h3>
+              <span class="ml-auto text-sm text-gray-500">{{ newCount }}</span>
+              <div id="import-new-pages-table" class="hidden peer-checked:block w-full bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
+                <table class="w-full min-w-[560px] text-left">
+                  <thead class="bg-gray-50">
                     <tr>
-                      <td class="px-4 py-3 text-sm text-gray-500">{{ row.rowNumber }}</td>
-                      {% if showTypeColumn %}<td class="px-4 py-3 text-sm font-mono text-gray-500">{{ row.pageType }}</td>{% endif %}
-                      <td class="px-4 py-3 text-sm font-medium text-gray-900">
-                        {{ row.name }}
-                        {% render "import-field-changes", changes: row.changes %}
-                      </td>
-                      <td class="px-4 py-3 text-sm font-mono text-gray-500">/{{ row.slug }}</td>
+                      <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.csv_row" | t }}</th>
+                      {% if showTypeColumn %}<th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.type" | t }}</th>{% endif %}
+                      <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.page" | t }}</th>
+                      <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.slug" | t }}</th>
                     </tr>
-                  {% endfor %}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody class="divide-y divide-gray-100">
+                    {% for row in newRows %}
+                      <tr>
+                        <td class="px-4 py-3 text-sm text-gray-500">{{ row.rowNumber }}</td>
+                        {% if showTypeColumn %}<td class="px-4 py-3 text-sm font-mono text-gray-500">{{ row.pageType }}</td>{% endif %}
+                        <td class="px-4 py-3 text-sm font-medium text-gray-900">
+                          {{ row.name }}
+                          {% render "import-field-changes", changes: row.changes %}
+                        </td>
+                        <td class="px-4 py-3 text-sm font-mono text-gray-500">/{{ row.slug }}</td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
             </div>
           {% else %}
+            <div class="mb-2 flex items-center justify-between">
+              <h3 class="text-sm font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.new_pages" | t }}</h3>
+              <span class="text-sm text-gray-500">{{ newCount }}</span>
+            </div>
             <div class="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-500">{{ "import-export.views.import.no_new_pages" | t }}</div>
           {% endif %}
         </section>
 
         <section id="import-existing-pages" class="min-w-0">
-          <div class="mb-2 flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              {% if hasExistingRows %}
-                <input type="checkbox" id="import-existing-pages-toggle" aria-controls="import-existing-pages-table"
-                       {% if existingCount <= 10 %}checked{% endif %}
-                       class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500">
-              {% endif %}
-              <h3 class="text-sm font-semibold uppercase tracking-wider text-gray-500">
-                {% if hasExistingRows %}
-                  <label for="import-existing-pages-toggle" class="cursor-pointer">{{ "import-export.views.import.existing_pages" | t }}</label>
-                {% else %}
-                  {{ "import-export.views.import.existing_pages" | t }}
-                {% endif %}
-              </h3>
-            </div>
-            <span class="text-sm text-gray-500">{{ existingCount }}</span>
-          </div>
           {% if hasExistingRows %}
-            <div id="import-existing-pages-table" class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
-              <table class="w-full min-w-[560px] text-left">
-                <thead class="bg-gray-50">
-                  <tr>
-                    <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.csv_row" | t }}</th>
-                    {% if showTypeColumn %}<th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.type" | t }}</th>{% endif %}
-                    <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.imported_page" | t }}</th>
-                    <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.existing_draft" | t }}</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-gray-100">
-                  {% for row in existingRows %}
+            <div class="flex flex-wrap items-center gap-2">
+              <input type="checkbox" id="import-existing-pages-toggle" aria-controls="import-existing-pages-table"
+                     {% if existingCount <= 10 %}checked{% endif %}
+                     class="peer h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500">
+              <h3 class="text-sm font-semibold uppercase tracking-wider text-gray-500">
+                <label for="import-existing-pages-toggle" class="cursor-pointer">{{ "import-export.views.import.existing_pages" | t }}</label>
+              </h3>
+              <span class="ml-auto text-sm text-gray-500">{{ existingCount }}</span>
+              <div id="import-existing-pages-table" class="hidden peer-checked:block w-full bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
+                <table class="w-full min-w-[560px] text-left">
+                  <thead class="bg-gray-50">
                     <tr>
-                      <td class="px-4 py-3 text-sm text-gray-500">{{ row.rowNumber }}</td>
-                      {% if showTypeColumn %}<td class="px-4 py-3 text-sm font-mono text-gray-500">{{ row.pageType }}</td>{% endif %}
-                      <td class="px-4 py-3 text-sm">
-                        <div class="font-medium text-gray-900">{{ row.name }}</div>
-                        <div class="font-mono text-xs text-gray-500">/{{ row.slug }}</div>
-                      </td>
-                      <td class="px-4 py-3 text-sm">
-                        <div class="font-medium text-gray-900">#{{ row.existingId }} {{ row.existingName }}</div>
-                        <div class="font-mono text-xs text-gray-500">/{{ row.existingSlug }}</div>
-                        {% render "import-field-changes", changes: row.changes %}
-                      </td>
+                      <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.csv_row" | t }}</th>
+                      {% if showTypeColumn %}<th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.type" | t }}</th>{% endif %}
+                      <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.imported_page" | t }}</th>
+                      <th class="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.existing_draft" | t }}</th>
                     </tr>
-                  {% endfor %}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody class="divide-y divide-gray-100">
+                    {% for row in existingRows %}
+                      <tr>
+                        <td class="px-4 py-3 text-sm text-gray-500">{{ row.rowNumber }}</td>
+                        {% if showTypeColumn %}<td class="px-4 py-3 text-sm font-mono text-gray-500">{{ row.pageType }}</td>{% endif %}
+                        <td class="px-4 py-3 text-sm">
+                          <div class="font-medium text-gray-900">{{ row.name }}</div>
+                          <div class="font-mono text-xs text-gray-500">/{{ row.slug }}</div>
+                        </td>
+                        <td class="px-4 py-3 text-sm">
+                          <div class="font-medium text-gray-900">#{{ row.existingId }} {{ row.existingName }}</div>
+                          <div class="font-mono text-xs text-gray-500">/{{ row.existingSlug }}</div>
+                          {% render "import-field-changes", changes: row.changes %}
+                        </td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
             </div>
           {% else %}
+            <div class="mb-2 flex items-center justify-between">
+              <h3 class="text-sm font-semibold uppercase tracking-wider text-gray-500">{{ "import-export.views.import.existing_pages" | t }}</h3>
+              <span class="text-sm text-gray-500">{{ existingCount }}</span>
+            </div>
             <div class="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-500">{{ "import-export.views.import.no_existing_pages" | t }}</div>
           {% endif %}
         </section>
@@ -172,17 +160,13 @@
     </form>
   {% else %}
     <form method="POST" action="{{ action }}" enctype="multipart/form-data" class="min-w-0 max-w-3xl space-y-4">
-      <style>
-        #import-csv-header-toggle:not(:checked) ~ #import-csv-header,
-        #import-paste-csv-toggle:not(:checked) ~ #import-paste-csv-field { display: none; }
-      </style>
       {% if legacyContacts %}<label class="block mb-4 text-sm text-gray-700">{{ "import-export.views.import.contact_format" | t }}<select name="import_format" class="block w-full mt-2 px-3 py-2 border border-gray-300 rounded-lg text-sm"><option value="auto">{{ "import-export.views.import.contact_format_auto" | t }}</option><option value="eventuai-contact">{{ "import-export.views.import.contact_format_legacy" | t }}</option></select></label>{% endif %}
 
       <div>
         <input type="checkbox" id="import-csv-header-toggle" aria-controls="import-csv-header"
-               class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500">
+               class="peer h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500">
         <label for="import-csv-header-toggle" class="ml-2 cursor-pointer text-sm font-medium text-gray-700">{{ "import-export.views.import.csv_header" | t }}</label>
-        <div id="import-csv-header" class="mt-2 rounded-lg border border-gray-200 bg-gray-50 p-3">
+        <div id="import-csv-header" class="mt-2 hidden peer-checked:block rounded-lg border border-gray-200 bg-gray-50 p-3">
           <code class="block whitespace-pre-wrap break-words text-xs text-gray-600">{{ sampleCsvHeader }}</code>
           <p class="mt-2 text-xs text-gray-500">
             {{ "import-export.views.import.exported_csv_metadata" | t }}
@@ -216,9 +200,9 @@
       </div>
       <div>
         <input type="checkbox" id="import-paste-csv-toggle" aria-controls="import-paste-csv-field"
-               class="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500">
+               class="peer h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500">
         <label id="import-paste-csv-label" for="import-paste-csv-toggle" class="ml-2 cursor-pointer text-sm font-medium text-gray-700">{{ "import-export.views.import.or_paste_csv" | t }}</label>
-        <div id="import-paste-csv-field" class="mt-2">
+        <div id="import-paste-csv-field" class="mt-2 hidden peer-checked:block">
           <textarea id="csv" name="csv" rows="14" aria-labelledby="import-paste-csv-label"
                     class="block min-w-0 w-full max-w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm"></textarea>
         </div>
