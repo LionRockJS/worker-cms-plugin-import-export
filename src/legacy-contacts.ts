@@ -74,7 +74,10 @@ export function matchLegacyContacts(entries: CsvRowEntry[], existing: CmsPage[],
   for (const page of existing) {
     const identity = `${String(page.lect?.source || '').trim()}\u0000${localized(page.lect || {}, 'first_name', meta.default_language)}`;
     for (const [index, key] of [[byId, String(page.id)], [bySlug, page.slug], [byName, identity]] as Array<[Map<string, CmsPage[]>, string]>) {
-      if (key) index.set(key, [...(index.get(key) || []), page]);
+      if (!key) continue;
+      const matches = index.get(key);
+      if (matches) matches.push(page);
+      else index.set(key, [page]);
     }
   }
   const result = new Map<number, CmsPage>(); const used = new Set<number>(); const seen = new Set<string>();

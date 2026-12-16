@@ -556,3 +556,54 @@ describe('import confirmation passes', () => {
     }
   });
 });
+
+it('grows fast contact creates up to the 100-page CMS limit and backs off after a slow batch', async () => {
+  const sizes: number[] = [];
+  let now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    if (new URL(input).pathname === '/__cms/content-meta') return Response.json(contactMeta);
+    const { pages } = JSON.parse(String(init?.body));
+    sizes.push(pages.length);
+    now += pages.length === 100 ? 4000 : 100;
+    return Response.json({ created: pages, errors: [] });
+  });
+  try {
+    const csv = ['name', ...Array.from({ length: 400 }, (_, i) => 'Contact ' + i)].join('\n');
+    const id = await reviewContact(csv, 'force-new');
+    for (const offset of [0, 100, 200, 300]) {
+      const response = await confirmImport(id, { offset: String(offset) });
+      if (offset < 300) expect(await response.json()).toMatchObject({ offset: offset + 100 });
+      else expect(decodeURIComponent(response.headers.get('location')!)).toContain('400 created');
+    }
+    expect(sizes).toEqual([25, 50, 25, 100, 50, 50, 100]);
+  } finally {
+    clock.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('batches across unchanged contacts and counts partial CMS errors once', async () => {
+  const fetcher = vi.fn(async (input: string, init?: RequestInit) => {
+    const path = new URL(input).pathname;
+    if (path === '/__cms/content-meta') return Response.json(contactMeta);
+    if (path === '/__cms/pages') return Response.json({ pages: [1, 2, 3].map(id => ({
+      id, lect: id === 2 ? { status: 'keep' } : {},
+    })) });
+    expect(init?.method).toBe('PATCH');
+    expect(new Headers(init?.headers).get('x-acting-user-id')).toBe('1');
+    expect(JSON.parse(String(init?.body)).pages).toEqual([
+      { id: 1, lect: { status: 'one' } }, { id: 3, lect: { status: 'three' } },
+    ]);
+    return Response.json({ updated: [{ id: 1 }], errors: [{ index: 1, error: 'not_found' }] });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  try {
+    const id = await reviewContact('id,status\n1,one\n2,two\n3,three', 'append');
+    const result = await confirmImport(id);
+    expect(decodeURIComponent(result.headers.get('location')!)).toContain('0 created, 1 updated, 2 skipped');
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

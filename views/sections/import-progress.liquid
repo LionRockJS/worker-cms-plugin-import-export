@@ -20,10 +20,7 @@
       <input type="hidden" name="import_id" value="{{ importId }}">
       <input type="hidden" name="offset" value="{{ offset }}">
       {% if autoImport %}
-        <div class="mb-4 text-sm text-gray-700" data-import-countdown hidden>
-          <span role="status" data-import-countdown-message="{{ 'import-export.views.import.auto_countdown' | t }}"></span>
-          <button type="button" class="ml-2 font-semibold text-indigo-600 hover:underline" data-import-pause>{{ "import-export.views.import.pause_auto_import" | t }}</button>
-        </div>
+        <button type="button" hidden class="mb-4 text-sm font-semibold text-indigo-600 hover:underline" data-import-pause>{{ "import-export.views.import.pause_auto_import" | t }}</button>
       {% endif %}
       <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <button type="submit"

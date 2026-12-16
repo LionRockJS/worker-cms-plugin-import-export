@@ -41,6 +41,14 @@ function setup(pages: CmsPage[] = []) {
     const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
     writes.push({ path: url.pathname, body });
     if (url.pathname === '/__cms/tags/ensure') return Response.json({ tags: (body.tags as Array<object>).map((tag, i) => ({ ...tag, id: i + 1 })) });
+    if (url.pathname === '/__cms/pages/batch' && method === 'PATCH') {
+      const updated = (body.pages as Array<{ id: number; lect: Lect }>).map(({ id, lect }) => {
+        const page = pages.find(page => page.id === id)!;
+        page.lect = lect;
+        return page;
+      });
+      return Response.json({ updated, errors: [], count: updated.length });
+    }
     if (url.pathname === '/__cms/pages/batch') {
       const created = (body.pages as Array<Partial<CmsPage>>).map(input => ({ ...person(id++), ...input })); pages.push(...created); return Response.json({ created, errors: [] });
     }
@@ -154,16 +162,19 @@ it('keeps sheet-specific absent columns distinct from explicit blanks during rep
 });
 
 it('continues a large legacy contact update without reapplying earlier rows', async () => {
-  const f = setup(Array.from({ length: 45 }, (_, i) => person(i + 1, { first_name: { en: 'Ada' }, last_name: { en: 'Lovelace' }, position: [{}] })));
-  const csv = 'contact_id,first_name,last_name,email_work_1\n' + Array.from({ length: 45 }, (_, i) => `${i + 1},Ada,Lovelace,user${i}@example.com`).join('\n');
+  const f = setup(Array.from({ length: 145 }, (_, i) => person(i + 1, { first_name: { en: 'Ada' }, last_name: { en: 'Lovelace' }, position: [{}] })));
+  const csv = 'contact_id,first_name,last_name,email_work_1\n' + Array.from({ length: 145 }, (_, i) => `${i + 1},Ada,Lovelace,user${i}@example.com`).join('\n');
   const review = await worker.fetch(request('', new URLSearchParams({ csv, action: 'append' })), options);
   const { importId } = await review.json() as { importId: string };
   const response = await worker.fetch(request('/confirm', new URLSearchParams({ import_id: importId, action: 'append' })), options);
   const data = await response.json() as { importId: string; offset: number };
-  expect(data.offset).toBeGreaterThan(0); expect(data.offset).toBeLessThan(45);
+  expect(data.offset).toBeGreaterThan(0); expect(data.offset).toBeLessThan(145);
   const form = new URLSearchParams({ import_id: data.importId, offset: String(data.offset) });
   expect((await worker.fetch(request('/confirm', form), options)).status).toBe(302);
-  expect(f.writes.filter(write => /\/pages\/\d+$/.test(write.path))).toHaveLength(45);
+  expect(f.writes).toHaveLength(6);
+  expect(f.writes.flatMap(write => (write.body.pages as CmsPage[]).map(page => page.id)))
+    .toEqual(f.pages.map(page => page.id));
+  expect(f.pages.at(-1)?.lect.position).toEqual([{ email: 'user144@example.com' }]);
 });
 
 it('previews conflicting field values without writing and rejects truncated/encoded vCards', async () => {

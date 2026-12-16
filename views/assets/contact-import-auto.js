@@ -3,46 +3,39 @@
 
   const form = document.querySelector('form[data-contact-import-auto]');
   const submit = form?.querySelector('button[type="submit"]');
-  const countdown = form?.querySelector('[data-import-countdown]');
-  const message = countdown?.querySelector('[data-import-countdown-message]');
-  const pause = countdown?.querySelector('[data-import-pause]');
-  if (!submit || submit.disabled || !message || !pause || form.dataset.bound) return;
+  const pause = form?.querySelector('[data-import-pause]');
+  const id = form?.querySelector('[name="import_id"]')?.value;
+  if (!id || !submit || submit.disabled || !pause || form.dataset.bound) return;
   form.dataset.bound = 'true';
 
-  const changedMode = 'input[type="radio"][name="action"]:checked:not([checked])';
-  if (form.querySelector(changedMode)) return;
-
-  let seconds = 3;
-  const updateMessage = () => {
-    message.textContent = message.dataset.importCountdownMessage.replace('{seconds}', String(seconds));
-  };
-  const stop = () => {
-    clearInterval(timer);
-    countdown.hidden = true;
-    window.removeEventListener('pagehide', stop);
-  };
-  const timer = setInterval(() => {
-    if (!form.isConnected) {
-      stop();
-    } else if (--seconds === 0) {
-      stop();
-      if (!submit.disabled && !form.querySelector(changedMode)) form.requestSubmit(submit);
-    } else {
-      updateMessage();
+  // A navigation may already be in flight when Pause is pressed. Carry
+  // that choice into the next progress page, scoped to this tab and import.
+  const key = 'import-export:pause:' + id;
+  let stopped = false;
+  try {
+    if (sessionStorage.getItem(key)) {
+      sessionStorage.removeItem(key);
+      return;
     }
-  }, 1000);
+  } catch {
+    return; // Keep manual continuation when pause cannot be persisted.
+  }
 
+  pause.hidden = false;
   pause.addEventListener('click', () => {
-    stop();
-    (form.querySelector('input[type="radio"][name="action"]:checked') ?? submit).focus();
+    stopped = true;
+    pause.hidden = true;
+    sessionStorage.setItem(key, '1');
   });
-  document.querySelectorAll('[data-stop-continue]').forEach(link => link.addEventListener('click', stop));
-  form.addEventListener('submit', stop);
-  form.addEventListener('change', (event) => {
-    if (event.target.matches('input[type="radio"][name="action"]')) stop();
+  form.addEventListener('submit', () => {
+    stopped = true;
+    sessionStorage.removeItem(key);
   });
-  window.addEventListener('pagehide', stop);
+  form.querySelector('[data-stop-continue]')?.addEventListener('click', () => { stopped = true; });
+  window.addEventListener('pagehide', () => { stopped = true; }, { once: true });
 
-  countdown.hidden = false;
-  updateMessage();
+  // Yield to the browser without waiting for a visible tab or a countdown.
+  setTimeout(() => {
+    if (!stopped && form.isConnected && !submit.disabled) form.requestSubmit(submit);
+  }, 0);
 })();

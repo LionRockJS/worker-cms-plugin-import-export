@@ -1,4 +1,4 @@
-import { readImportSheets, sheetObjects, objectsCsv, ImportValidationError, IMPORT_MAX_BYTES } from './import-upload';
+import { readImportSheets, sheetObjects, ImportValidationError, IMPORT_MAX_BYTES } from './import-upload';
 import { legacyContactRow, isLegacyContactRow, matchLegacyContacts } from './legacy-contacts';
 import { vcardRows } from './vcard';
 // ============================================================
@@ -21,7 +21,7 @@ import { vcardRows } from './vcard';
 // ============================================================
 
 import { adminView, notFoundView, parseCmsUser, redirect, serveViewAsset } from '@lionrockjs/worker-cms-plugin';
-import { CmsApiError, CmsClient, CREATE_BATCH_SIZE, ENSURE_TAGS_CHUNK, ENSURE_TAXONOMIES_CHUNK, tagKey, type CmsPage, type ContentMeta, type SearchCriterion } from './cms';
+import { CmsApiError, CmsClient, CREATE_BATCH_SIZE, ENSURE_TAGS_CHUNK, ENSURE_TAXONOMIES_CHUNK, tagKey, type CmsPage, type ContactSnapshot, type ContentMeta, type SearchCriterion } from './cms';
 import type { ImportSession } from './import-session';
 import {
   ALL_PAGE_TYPES,
@@ -66,7 +66,7 @@ const BASE = '/admin/plugins/import-export';
 
 /** Write calls allowed per confirm pass. */
 const WRITE_BUDGET = 40;
-// Return a continuation after at most four full create batches, even on fast requests.
+// Bound the amount of data prepared before each continuation.
 const CONFIRM_ROW_LIMIT = 100;
 // Leave time for the final batch and response before the CMS proxy's 15-second deadline.
 const CONFIRM_WORK_MS = 8_000;
@@ -446,6 +446,7 @@ async function matchEntries(
   meta: ContentMeta,
   entries: CsvRowEntry[],
   includeTags: boolean,
+  snapshot?: ContactSnapshot,
 ): Promise<Map<number, CmsPage>> {
   const targets = new Map<number, CmsPage>();
   for (const [type, group] of groupEntriesByType(entries)) {
@@ -453,7 +454,7 @@ async function matchEntries(
     const native = group.filter(entry => !isLegacyContactEntry(entry));
     if (native.length) for (const [rowNumber, page] of matchImportTargets(native, await lookupTargets(cms, type, native, includeTags))) targets.set(rowNumber, page);
     if (legacy.length) {
-      const existing = await cms.listAll('contact', { includeTags });
+      const existing = await cms.listAll('contact', { includeTags: includeTags && !snapshot, snapshot });
       for (const [rowNumber, page] of matchLegacyContacts(legacy, existing, meta)) targets.set(rowNumber, page);
     }
   }
@@ -473,22 +474,20 @@ async function importPreview(cms: CmsClient, env: AdminEnv, request: Request, pa
   const file = form.get('file');
   const mode = csvImportMode(String(form.get('action') ?? ''));
   const meta = await cms.meta('all');
-  let csvText = typeof form.get('csv') === 'string' ? String(form.get('csv')) : '';
+  let rows: Array<Record<string, string>>;
+  const csvText = typeof form.get('csv') === 'string' ? String(form.get('csv')) : '';
   if (file && typeof file === 'object' && 'text' in file && (file as File).size > 0) {
     if ((file as File).size > IMPORT_MAX_BYTES) throw new ImportValidationError('The import file exceeds 10 MB.');
-    const rows = /\.vcf$/i.test((file as File).name)
+    const uploaded = /\.vcf$/i.test((file as File).name)
       ? (pageType === 'contact' ? vcardRows(await (file as File).text()) : (() => { throw new ImportValidationError('Choose the contact import page for vCard files.'); })())
       : (await readImportSheets(file as File)).flatMap(sheet => sheetObjects(sheet, value => value.replace(/^\uFEFF/, '').trim()));
-    const converted = convertContactRows(rows, pageType, meta, form.get('import_format') === 'eventuai-contact' || /\.vcf$/i.test((file as File).name));
-    csvText = objectsCsv(converted.map(row => ({ ...row, _import_columns: JSON.stringify(Object.keys(row)) })));
+    rows = convertContactRows(uploaded, pageType, meta, form.get('import_format') === 'eventuai-contact' || /\.vcf$/i.test((file as File).name));
+  } else {
+    rows = convertContactRows(importRows(csvText), pageType, meta, form.get('import_format') === 'eventuai-contact');
   }
-  if (!csvText.trim()) {
-    return redirect(`${BASE}/import/${encodeURIComponent(pageType)}`);
-  }
+  if (!rows.length) return redirect(`${BASE}/import/${encodeURIComponent(pageType)}`);
 
   const scope = importScope(pageType);
-  const rows = convertContactRows(importRows(csvText), pageType, meta, form.get('import_format') === 'eventuai-contact');
-  csvText = objectsCsv(rows.map(row => ({ ...row, _import_columns: JSON.stringify(Object.keys(row)) })));
   const { entries, skippedEmpty, skippedUnknownType } = resolveImportEntries(meta, rows, pageType);
   const targets = mode === 'force-new' ? new Map<number, CmsPage>() : await matchEntries(cms, meta, entries, true);
   const applying = entries.filter(entry => importRowAction(mode, targets.has(entry.rowNumber)) !== 'skip');
@@ -502,7 +501,7 @@ async function importPreview(cms: CmsClient, env: AdminEnv, request: Request, pa
   const existingRows = previewRows.filter((row) => row.action === 'update');
   const typeCount = new Set(entries.map((entry) => entry.pageType)).size;
   const importId = previewRows.length ? crypto.randomUUID() : '';
-  if (importId) await importSession(env, userId, pageType, importId).stage(csvText, mode);
+  if (importId) await importSession(env, userId, pageType, importId).stage(JSON.stringify(rows), mode, 'rows');
 
   return adminView(env.VIEWS, `Confirm import ${scope.label}`, 'import', {
     pageType: scope.label,
@@ -569,30 +568,63 @@ export interface ImportProgress {
   autoImport: boolean;
 }
 
+export interface ImportCache {
+  rows?: Array<Record<string, string>>;
+  resolved?: ReturnType<typeof resolveImportEntries> & { types: string; headers: string[]; legacy: CsvRowEntry[]; contactsOnly: boolean };
+  contacts?: ContactSnapshot;
+  createSize?: number;
+}
+
 export async function applyImportPass(
-  cms: CmsClient, pageType: string, csvText: string, mode: CsvImportMode,
+  cms: CmsClient, pageType: string, cache: ImportCache, load: () => string, mode: CsvImportMode,
   progress: ImportProgress | undefined, beforeWrite: () => Promise<void>,
 ): Promise<ImportProgress> {
   const deadline = Date.now() + CONFIRM_WORK_MS;
   const offset = progress?.offset ?? 0;
   let meta = await cms.meta('all');
-  const rows = convertContactRows(importRows(csvText), pageType, meta);
+  // Existing sessions staged before the rows format still contain CSV.
+  const rows = cache.rows ??= convertContactRows(importRows(load()), pageType, meta);
   let writes = 0;
 
   // `offset` counts importable entries already applied by earlier passes;
   // skipped-row counts are folded in once, on the first pass.
-  const { entries, skippedEmpty, skippedUnknownType } = resolveImportEntries(meta, rows, pageType);
+  const types = JSON.stringify(meta.page_types);
+  if (cache.resolved?.types !== types) {
+    const headers = new Set<string>();
+    for (const row of rows) for (const key of Object.keys(row)) headers.add(key);
+    const resolved = resolveImportEntries(meta, rows, pageType);
+    const contactsOnly = pageType === 'contact' && resolved.entries.every(entry => entry.pageType === 'contact');
+    cache.resolved = { ...resolved, types, headers: [...headers], legacy: resolved.entries.filter(isLegacyContactEntry), contactsOnly };
+  }
+  const { entries, skippedEmpty, skippedUnknownType, headers: csvHeaders, legacy, contactsOnly } = cache.resolved;
   const passEnd = offset + CONFIRM_ROW_LIMIT;
   const pass = entries.slice(offset, passEnd);
+  const lastRow = pass.at(-1)?.rowNumber ?? Infinity;
   // Validate legacy identities across the remaining file before writing this pass.
   const targets = mode === 'force-new' ? new Map<number, CmsPage>() : await matchEntries(cms, meta, [
     ...pass,
-    ...entries.slice(passEnd).filter(isLegacyContactEntry),
-  ], true);
+    ...legacy.filter(entry => entry.rowNumber > lastRow),
+  ], true, cache.contacts ??= {});
   const result = { created: progress?.created ?? 0, updated: progress?.updated ?? 0, skipped: progress?.skipped ?? 0 };
   if (offset === 0) result.skipped += skippedEmpty + skippedUnknownType;
 
   const applying = pass.filter(({ rowNumber }) => importRowAction(mode, targets.has(rowNumber)) !== 'skip');
+  // The snapshot is for identity matching only. Fetch current fields and tags
+  // for the actual updates, including tag edits that did not touch updated_at.
+  const legacyUpdates = applying.filter(entry => isLegacyContactEntry(entry) && targets.has(entry.rowNumber));
+  if (legacyUpdates.length) {
+    const ids = legacyUpdates.map(entry => targets.get(entry.rowNumber)!.id);
+    const current = await cms.lookup('contact', ids, [], { includeTags: true });
+    const verified = matchLegacyContacts(legacyUpdates, current, meta);
+    for (const { rowNumber } of legacyUpdates) {
+      const page = verified.get(rowNumber);
+      if (!page || page.id !== targets.get(rowNumber)?.id) {
+        cache.contacts = undefined;
+        throw new ImportValidationError('A matching contact changed during import. Review the remaining contacts before continuing.');
+      }
+      targets.set(rowNumber, page);
+    }
+  }
   const missingTaxonomies = missingContactTaxonomies(meta, applying);
   if (missingTaxonomies.length) {
     const taxonomies = await cms.ensureContactTaxonomies(missingTaxonomies);
@@ -611,7 +643,6 @@ export async function applyImportPass(
   writes += Math.ceil(tagEntries.size / ENSURE_TAGS_CHUNK);
   const ensuredTags = await cms.ensureTags([...tagEntries.values()]);
 
-  const csvHeaders = [...new Set(rows.flatMap((row) => Object.keys(row)))];
   const specsByType = new Map<string, ReturnType<typeof csvPathSpecs>>();
   const pathSpecsFor = (type: string) => {
     let specs = specsByType.get(type);
@@ -622,58 +653,77 @@ export async function applyImportPass(
     return specs;
   };
 
-  const pendingCreates: PreparedCreate[] = [];
+  type Operation =
+    | { kind: 'create'; input: PreparedCreate }
+    | { kind: 'fields'; id: number; lect: Record<string, unknown> }
+    | { kind: 'update'; id: number; input: ReturnType<typeof prepareUpdateFromRow>['input'] }
+    | { kind: 'skip' };
+  const operations = pass.map<Operation>(({ row, pageType: type, rowNumber }) => {
+    const existing = targets.get(rowNumber);
+    if (importRowAction(mode, Boolean(existing)) === 'skip') return { kind: 'skip' };
+    const paths = pathSpecsFor(type);
+    if (!existing) return { kind: 'create', input: prepareCreateFromRow(meta, type, row, paths, ensuredTags) };
+    const { changed, id, input } = prepareUpdateFromRow(meta, type, row, existing, paths, importUpdateMode(mode), ensuredTags);
+    if (!changed) return { kind: 'skip' };
+    // PATCH /pages/batch only merges lect. Never discard metadata or tag edits.
+    if (contactsOnly && input.lect && Object.keys(input).every(key =>
+      key === 'lect' || (key === 'name' && input.name === existing.name) || (key === 'slug' && input.slug === existing.slug)
+    )) return { kind: 'fields', id, lect: input.lect };
+    return { kind: 'update', id, input };
+  });
+
+  // Keep source offsets even when unchanged rows occur inside a batch.
+  const active = operations.flatMap((op, index) => op.kind === 'skip' ? [] : [{ op, index }]);
   let processed = 0;
-
-  const flushCreates = async () => {
-    if (!pendingCreates.length) return;
+  while (processed < active.length) {
+    if (processed && (writes >= WRITE_BUDGET || Date.now() >= deadline)) break;
+    const { op } = active[processed];
     await beforeWrite();
-    const outcome = await cms.batchCreate(pendingCreates);
-    writes++;
-    result.created += outcome.created.length;
-    result.skipped += outcome.errors.length;
-    pendingCreates.length = 0;
-  };
-
-  for (const [index, entry] of pass.entries()) {
-    // Reserve one write for the final create flush and always make progress.
-    if (processed > 0 && (writes >= WRITE_BUDGET - 1 || Date.now() >= deadline)) break;
-    const { row, pageType: rowType } = entry;
-    const pathSpecs = pathSpecsFor(rowType);
-
-    const existing = targets.get(entry.rowNumber) ?? null;
-    if (importRowAction(mode, Boolean(existing)) === 'skip') {
-      result.skipped++;
-      processed = index + 1;
-      continue;
-    }
-
-    if (!existing) {
-      pendingCreates.push(prepareCreateFromRow(meta, rowType, row, pathSpecs, ensuredTags));
-      if (pendingCreates.length >= CREATE_BATCH_SIZE) await flushCreates();
-      processed = index + 1;
-      continue;
-    }
-
-    const update = prepareUpdateFromRow(meta, rowType, row, existing, pathSpecs, importUpdateMode(mode), ensuredTags);
-    if (!update.changed) {
-      result.skipped++;
+    const start = Date.now();
+    if (op.kind === 'create') {
+      const targetSize = cache.createSize ?? CREATE_BATCH_SIZE;
+      const size = start + 3000 > deadline ? Math.min(targetSize, CREATE_BATCH_SIZE) : targetSize;
+      const batch: PreparedCreate[] = [];
+      for (const { op: next } of active.slice(processed, processed + size)) {
+        if (next.kind !== 'create') break;
+        batch.push(next.input);
+      }
+      const outcome = await cms.batchCreate(batch);
+      result.created += outcome.created.length;
+      result.skipped += outcome.errors.length;
+      processed += batch.length;
+      // Probe with 25. Grow only after a fast full write, and back off on
+      // slow responses. Keep the estimate local to this import session.
+      if (contactsOnly) {
+        const elapsed = Date.now() - start;
+        if (elapsed >= 3000) cache.createSize = Math.max(5, Math.floor(size / 2));
+        else if (elapsed <= 1500 && batch.length === size) cache.createSize = Math.min(100, size * 2);
+      }
+    } else if (op.kind === 'fields') {
+      const batch: Array<{ id: number; lect: Record<string, unknown> }> = [];
+      for (const { op: next } of active.slice(processed, processed + CREATE_BATCH_SIZE)) {
+        if (next.kind !== 'fields' || batch.some(item => item.id === next.id)) break;
+        batch.push({ id: next.id, lect: next.lect });
+      }
+      const outcome = await cms.batchUpdateFields(batch);
+      result.updated += outcome.updated.length;
+      result.skipped += outcome.errors.length;
+      processed += batch.length;
     } else {
-      await beforeWrite();
-      await cms.update(update.id, update.input);
-      writes++;
+      await cms.update(op.id, op.input);
       result.updated++;
+      processed++;
     }
-    processed = index + 1;
+    writes++;
   }
 
-  await flushCreates();
-
+  const advanced = active[processed]?.index ?? operations.length;
+  result.skipped += advanced - processed;
   return {
     ...result,
-    offset: offset + processed,
+    offset: offset + advanced,
     totalRows: entries.length,
-    autoImport: pageType === 'contact' && entries.every(entry => entry.pageType === 'contact'),
+    autoImport: contactsOnly,
   };
 }
 

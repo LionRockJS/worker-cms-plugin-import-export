@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { applyImportPass, importErrorView, importProgressView, importSessionErrorView, type ImportProgress } from './admin';
+import { applyImportPass, importErrorView, importProgressView, importSessionErrorView, type ImportCache, type ImportProgress } from './admin';
 import { CmsClient } from './cms';
 import type { CsvImportMode } from './csv';
 import { IMPORT_SOURCE_MAX_BYTES, ImportValidationError } from './import-upload';
@@ -10,6 +10,7 @@ const CHUNK_BYTES = 1024 * 1024;
 interface Session {
   expiresAt: number;
   chunks: number;
+  format?: 'rows';
   mode?: CsvImportMode;
   progress?: ImportProgress;
   writing?: boolean;
@@ -27,9 +28,11 @@ interface Confirmation {
 
 export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
   #running = false;
+  #cache: ImportCache = {};
 
-  async stage(csv: string, mode?: CsvImportMode): Promise<void> {
+  async stage(csv: string, mode?: CsvImportMode, format?: 'rows'): Promise<void> {
     const storage = this.ctx.storage;
+    this.#cache = {};
     const expiresAt = Date.now() + SESSION_TTL_MS;
     const bytes = new TextEncoder().encode(csv);
     if (bytes.length > IMPORT_SOURCE_MAX_BYTES) throw new ImportValidationError('The normalized import exceeds 20 MB. Split it into smaller files.');
@@ -39,7 +42,7 @@ export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
       for (let i = 0; i < chunks; i++) {
         storage.kv.put(`csv:${i}`, bytes.slice(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES));
       }
-      storage.kv.put('session', { expiresAt, chunks, mode } satisfies Session);
+      storage.kv.put('session', { expiresAt, chunks, mode, format } satisfies Session);
     });
   }
 
@@ -77,10 +80,11 @@ export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
       session.expiresAt = Date.now() + SESSION_TTL_MS;
       storage.kv.put('session', session);
       await storage.setAlarm(session.expiresAt);
-      const csv = this.#loadSource(session.chunks);
+      const load = () => this.#loadSource(session.chunks);
+      if (session.format === 'rows') this.#cache.rows ??= JSON.parse(load());
       const cms = new CmsClient(input).actAs(input.userId);
       const mode = session.mode;
-      const progress = await applyImportPass(cms, pageType, csv, mode, session.progress, async () => {
+      const progress = await applyImportPass(cms, pageType, this.#cache, load, mode, session.progress, async () => {
         if (session.writing) return;
         // If the Worker loses the response to a CMS write, replaying this pass
         // could duplicate pages, especially in Force new mode.
@@ -92,6 +96,7 @@ export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
         if (progress.offset >= progress.totalRows) {
           for (let i = 0; i < session.chunks; i++) storage.kv.delete(`csv:${i}`);
           session.chunks = 0;
+          this.#cache = {};
         }
         storage.kv.put('session', { ...session, mode, progress, writing: false });
       });
@@ -110,6 +115,7 @@ export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
     if (session && session.expiresAt > Date.now()) {
       await storage.setAlarm(session.expiresAt);
     } else {
+      this.#cache = {};
       await storage.deleteAll();
     }
   }

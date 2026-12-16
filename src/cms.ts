@@ -91,6 +91,12 @@ export const ENSURE_TAGS_CHUNK = 200;
 export const CREATE_BATCH_SIZE = 25;
 export const ENSURE_TAXONOMIES_CHUNK = 100;
 
+/** Session-local snapshot. GET /pages orders by updated_at DESC, id DESC. */
+export interface ContactSnapshot {
+  pages?: Map<number, CmsPage>;
+  newest?: string;
+}
+
 export class CmsClient {
   private readonly transport: BaseCmsClient;
   private actingUserId = '';
@@ -127,9 +133,11 @@ export class CmsClient {
    * Every draft page of a type, paged through the host's 500-row clamp.
    * `count=0` on follow-up pages skips the redundant COUNT scan.
    */
-  async listAll(pageType: string, opts: { includeTags?: boolean } = {}): Promise<CmsPage[]> {
+  async listAll(pageType: string, opts: { includeTags?: boolean; snapshot?: ContactSnapshot } = {}): Promise<CmsPage[]> {
+    const snapshot = opts.snapshot;
     const pages: CmsPage[] = [];
     let offset = 0;
+    let canReuse = Boolean(snapshot?.pages);
     let total = Infinity;
     while (offset < total) {
       const params = new URLSearchParams({
@@ -141,10 +149,33 @@ export class CmsClient {
       if (offset > 0) params.set('count', '0');
       const path = `/pages?${params.toString()}`;
       const result = await this.transport.request<{ pages: CmsPage[]; total: number }>('GET', path);
+      if (snapshot) {
+        // Keep only fields used by matchLegacyContacts across passes.
+        for (const page of result.pages) {
+          const { source, first_name, middle_name, last_name, bio } = page.lect ?? {};
+          page.lect = { source, first_name, middle_name, last_name, bio };
+        }
+      }
       pages.push(...result.pages);
       if (offset === 0) total = result.total;
-      if (result.pages.length < LIST_PAGE_SIZE) break;
+      if (result.pages.length < LIST_PAGE_SIZE || pages.length >= total) break;
+      // Read through the whole timestamp boundary (CMS timestamps have
+      // second precision). A missing id / deletion invalidates the count.
+      if (canReuse && snapshot?.pages && snapshot.newest && result.pages.at(-1)!.updated_at < snapshot.newest) {
+        canReuse = false;
+        const merged = new Map(snapshot.pages);
+        for (const page of pages) merged.set(page.id, page);
+        if (merged.size === total) {
+          snapshot.pages = merged;
+          snapshot.newest = pages[0].updated_at;
+          return [...merged.values()];
+        }
+      }
       offset += LIST_PAGE_SIZE;
+    }
+    if (snapshot) {
+      snapshot.pages = new Map(pages.map(page => [page.id, page]));
+      snapshot.newest = pages[0]?.updated_at;
     }
     return pages;
   }
@@ -223,6 +254,10 @@ export class CmsClient {
 
   async batchCreate(pages: CmsPageInput[]): Promise<{ created: CmsPage[]; errors: Array<{ index: number; error: string }> }> {
     return this.transport.request('POST', '/pages/batch', { body: { pages } });
+  }
+
+  batchUpdateFields(pages: Array<{ id: number; lect: Record<string, unknown> }>) {
+    return this.transport.batchUpdatePages(pages);
   }
 
   async update(id: number, input: CmsPageInput & { tags?: number[] }): Promise<CmsPage> {
