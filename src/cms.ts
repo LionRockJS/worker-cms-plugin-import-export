@@ -152,19 +152,33 @@ export class CmsClient {
   /** Import-target lookup: pages of a type matching any of the ids/slugs. */
   async lookup(pageType: string, ids: number[], slugs: string[], opts: { includeTags?: boolean } = {}): Promise<CmsPage[]> {
     const pages: CmsPage[] = [];
-    const idChunks = chunk(ids, 200);
-    const slugChunks = chunk(slugs, 200);
-    const passes = Math.max(idChunks.length, slugChunks.length);
-    for (let i = 0; i < passes; i++) {
+    // URLSearchParams emits ASCII, so the encoded length counts bytes even for
+    // multilingual slugs. Leave room for the CMS prefix and proxy overhead.
+    const fetchPart = async (partIds: number[], partSlugs: string[]): Promise<void> => {
       const params = new URLSearchParams({ page_type: pageType, limit: String(LIST_PAGE_SIZE) });
-      if (idChunks[i]?.length) params.set('ids', idChunks[i].join(','));
-      if (slugChunks[i]?.length) params.set('slugs', slugChunks[i].join(','));
-      if (!params.has('ids') && !params.has('slugs')) continue;
+      if (partIds.length) params.set('ids', partIds.join(','));
+      if (partSlugs.length) params.set('slugs', partSlugs.join(','));
       if (opts.includeTags) params.set('include_tags', '1');
       params.set('count', '0');
       const path = `/pages?${params.toString()}`;
-      const result = await this.transport.request<{ pages: CmsPage[] }>('GET', path);
-      pages.push(...result.pages);
+      const count = partIds.length + partSlugs.length;
+      if (path.length <= 3800 || count === 1) {
+        try {
+          const result = await this.transport.request<{ pages: CmsPage[] }>('GET', path);
+          pages.push(...result.pages);
+          return;
+        } catch (error) {
+          if (!(error instanceof CmsApiError) || error.status !== 414 || count === 1) throw error;
+        }
+      }
+      // Split both lists, including the one-id / one-slug case.
+      const idMid = Math.ceil(partIds.length / 2);
+      const slugMid = Math.floor(partSlugs.length / 2);
+      await fetchPart(partIds.slice(0, idMid), partSlugs.slice(0, slugMid));
+      await fetchPart(partIds.slice(idMid), partSlugs.slice(slugMid));
+    };
+    for (let i = 0; i < Math.max(ids.length, slugs.length); i += 200) {
+      await fetchPart(ids.slice(i, i + 200), slugs.slice(i, i + 200));
     }
     return pages;
   }
