@@ -21,7 +21,7 @@ import { vcardRows } from './vcard';
 // ============================================================
 
 import { adminView, notFoundView, parseCmsUser, redirect, serveViewAsset } from '@lionrockjs/worker-cms-plugin';
-import { CmsApiError, CmsClient, CREATE_BATCH_SIZE, ENSURE_TAGS_CHUNK, ENSURE_TAXONOMIES_CHUNK, tagKey, type CmsPage, type ContactSnapshot, type ContentMeta, type SearchCriterion } from './cms';
+import { actingToken, CmsApiError, CmsClient, CREATE_BATCH_SIZE, ENSURE_TAGS_CHUNK, ENSURE_TAXONOMIES_CHUNK, tagKey, type CmsPage, type ContactSnapshot, type ContentMeta, type SearchCriterion } from './cms';
 import type { ImportSession } from './import-session';
 import {
   ALL_PAGE_TYPES,
@@ -94,7 +94,7 @@ export async function handleAdmin(request: Request, env: AdminEnv, url: URL): Pr
 
   let cms: CmsClient;
   try {
-    cms = new CmsClient(env).actAs(user.id);
+    cms = new CmsClient(env).actAs(user.id, actingToken(request));
   } catch {
     return adminView(env.VIEWS, 'Import / Export', 'error', {
       heading: 'Not configured',

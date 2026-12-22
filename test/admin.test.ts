@@ -607,3 +607,28 @@ it('batches across unchanged contacts and counts partial CMS errors once', async
     vi.unstubAllGlobals();
   }
 });
+
+it('proves the user to the CMS when an export searches, and never follows a redirect', async () => {
+  const calls: Array<{ path: string; init?: RequestInit }> = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    calls.push({ path: new URL(input).pathname, init });
+    return new URL(input).pathname.endsWith('/content-meta') ? Response.json(contactMeta)
+      : Response.json({ pages: [], total: 0, pagination: { total: 0, totalPages: 1, currentPage: 1, limit: 500 }, page_types: ['contact'] });
+  }));
+  try {
+    for (const [acting_token, sent] of [['signed', 'signed'], [undefined, null], [5, null]]) {
+      calls.length = 0;
+      const response = await worker.fetch(new Request('https://plugin.local/__plugin/admin/export-search?page_type=contact&search1=jane&path1=email', {
+        headers: { 'x-plugin-secret': SECRET, 'x-cms-user': JSON.stringify({ id: '1', role: 'admin', pii_reveal: true, acting_token }) },
+      }), env());
+      expect(response.status).toBe(200);
+      expect(calls.map((call) => call.path)).toContain('/__cms/pages/search');
+      for (const { init } of calls) {
+        expect(new Headers(init?.headers).get('x-acting-user-token')).toBe(sent);
+        expect(init?.redirect).toBe('manual');
+      }
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

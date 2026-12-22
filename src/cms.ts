@@ -97,21 +97,37 @@ export interface ContactSnapshot {
   newest?: string;
 }
 
+/** The CMS-signed proof of who is using the admin, or null. Opaque; never logged. */
+export function actingToken(request: Request): string | null {
+  try {
+    const user = JSON.parse(request.headers.get('x-cms-user') ?? '') as { acting_token?: unknown } | null;
+    return typeof user?.acting_token === 'string' && user.acting_token ? user.acting_token : null;
+  } catch {
+    return null;
+  }
+}
+
 export class CmsClient {
   private readonly transport: BaseCmsClient;
   private actingUserId = '';
+  private actingUserToken: string | null = null;
 
   constructor(env: CmsClientEnv) {
     this.transport = new BaseCmsClient({
       cmsUrl: env.CMS_URL,
       pluginSecret: env.PLUGIN_SECRET,
       pluginId: PLUGIN_ID,
-      fetcher: (input, init) => globalThis.fetch(input, this.withActingUser(init)),
+      // Every call carries the plugin secret, so a redirect is never followed.
+      fetcher: (input, init) => globalThis.fetch(input, { ...this.withActingUser(init), redirect: 'manual' }),
     });
   }
 
-  /** Forwards the signed-in admin's id so host-side creator/credit attribution works. */
-  actAs(userId: string | number | null | undefined): this {
+  /**
+   * Forwards the signed-in admin's id so host-side creator/credit attribution works.
+   * The token proves it, which the CMS needs before it matches fields labelled as PII.
+   */
+  actAs(userId: string | number | null | undefined, token: string | null = null): this {
+    this.actingUserToken = token;
     this.actingUserId = userId === null || userId === undefined ? '' : String(userId).trim();
     return this;
   }
@@ -120,6 +136,7 @@ export class CmsClient {
     if (!this.actingUserId) return init ?? {};
     const headers = new Headers(init?.headers);
     headers.set('x-acting-user-id', this.actingUserId);
+    if (this.actingUserToken) headers.set('x-acting-user-token', this.actingUserToken);
     return { ...init, headers: Object.fromEntries(headers.entries()) };
   }
 
