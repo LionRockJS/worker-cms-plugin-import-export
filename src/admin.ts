@@ -1,5 +1,5 @@
 import { readImportSheets, sheetObjects, ImportValidationError, IMPORT_MAX_BYTES } from './import-upload';
-import { legacyContactRow, isLegacyContactRow, matchLegacyContacts } from './legacy-contacts';
+import { legacyContactRow, isLegacyContactRow, matchLegacyContacts, promoteLegacyFiles, uniqueLegacyHeaders } from './legacy-contacts';
 import { vcardRows } from './vcard';
 // ============================================================
 // Admin UI — proxied by the CMS at /admin/plugins/import-export/<rest>.
@@ -478,10 +478,12 @@ async function importPreview(cms: CmsClient, env: AdminEnv, request: Request, pa
   const csvText = typeof form.get('csv') === 'string' ? String(form.get('csv')) : '';
   if (file && typeof file === 'object' && 'text' in file && (file as File).size > 0) {
     if ((file as File).size > IMPORT_MAX_BYTES) throw new ImportValidationError('The import file exceeds 10 MB.');
+    const forceLegacy = form.get('import_format') === 'eventuai-contact';
     const uploaded = /\.vcf$/i.test((file as File).name)
       ? (pageType === 'contact' ? vcardRows(await (file as File).text()) : (() => { throw new ImportValidationError('Choose the contact import page for vCard files.'); })())
-      : (await readImportSheets(file as File)).flatMap(sheet => sheetObjects(sheet, value => value.replace(/^\uFEFF/, '').trim()));
-    rows = convertContactRows(uploaded, pageType, meta, form.get('import_format') === 'eventuai-contact' || /\.vcf$/i.test((file as File).name));
+      : (await readImportSheets(file as File)).flatMap(sheet => sheetObjects(sheet, value => value.replace(/^\uFEFF/, '').trim(),
+        headers => pageType === 'contact' ? uniqueLegacyHeaders(headers, forceLegacy) : headers));
+    rows = convertContactRows(uploaded, pageType, meta, forceLegacy || /\.vcf$/i.test((file as File).name));
   } else {
     rows = convertContactRows(importRows(csvText), pageType, meta, form.get('import_format') === 'eventuai-contact');
   }
@@ -760,7 +762,7 @@ function convertContactRows(rows: Array<Record<string, string>>, fallback: strin
     if (type === 'contact' && row._eventuai_contact !== '1' && (force || isLegacyContactRow(row))) {
       return legacyContactRow(row, meta.default_language);
     }
-    return row;
+    return type === 'contact' ? promoteLegacyFiles(row) : row;
   });
 }
 

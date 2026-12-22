@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { utils, write } from 'xlsx';
 import worker, { importSessions } from './worker';
-import { legacyContactRow, matchLegacyContacts } from '../src/legacy-contacts';
+import { legacyContactRow, matchLegacyContacts, uniqueLegacyHeaders } from '../src/legacy-contacts';
+import { sheetObjects } from '../src/import-upload';
 import { vcardRows } from '../src/vcard';
 import { csvImportPathSpecs, prepareCreateFromRow, prepareUpdateFromRow, setLectPathValue, type Lect } from '../src/csv';
 import { tagKey, type ContentMeta, type CmsPage } from '../src/cms';
@@ -96,6 +97,49 @@ describe('legacy contact mapping and matching', () => {
   });
 });
 
+describe('legacy column spellings', () => {
+  const indexed = (i: number) => ({ client: `Client ${i}`, website: `https://${i}.example.com`, fax: `0${i}`, ext: `${i}${i}` });
+  const position = [1, 2, 3, 4, 5].map(i => ({ client: { en: indexed(i).client }, website: indexed(i).website, fax: indexed(i).fax, direct_phone_ext: indexed(i).ext }));
+  const assistant = { name: { en: 'Pat' }, mobile: '001', work_phone: '002', email: 'pat@example.com' };
+
+  it('maps every column of the legacy CSV export', () => {
+    const row = legacyContactRow({
+      contact_id: '1', first_name: 'Ada', countryregion: 'HK', spouses_name: 'Sam', 'Phone Status': 'Invalid',
+      ...Object.fromEntries([1, 2, 3, 4, 5].flatMap(i => [[`client_name_${i}`, indexed(i).client], [`office_website_${i}`, indexed(i).website], [`office_fax_${i}`, indexed(i).fax], [`work_phone_${i}_ext_direct`, indexed(i).ext]])),
+    }, 'en');
+    expect(Object.keys(row).filter(key => key.startsWith('legacy_import.'))).toEqual([]);
+    expect(row['tag:Phone Status']).toBe('Invalid');
+    const { lect } = prepareCreateFromRow(meta, 'contact', row, csvImportPathSpecs(meta, ['contact'], Object.keys(row)), new Map([[tagKey('Phone Status', 'Invalid'), 1]]));
+    expect(lect).toMatchObject({ region: 'HK', spouse: [{ name: { en: 'Sam' } }], position });
+  });
+
+  it('maps the Excel template headings', () => {
+    const row = legacyContactRow({
+      'First Name': 'Ada', 'Country/Region': 'HK', "Spouse's Name": 'Sam', 'Client Name 1': 'Client 1', 'Office Website 1': 'https://1.example.com',
+      'Work Phone 1 Ext. (Direct)': '11', 'Office Fax 1': '01', "Assistant's 1 Name": 'Pat', "Assistant's 1 Mobile": '001', 'Assistant’s 1 Work Phone': '002', "Assistant's 1 Email": 'pat@example.com',
+      'RSVP (Accepted & Attended / Accepted but Unattended / Declined / Unconfirmed / No Response)': 'Declined',
+    }, 'en');
+    expect(Object.keys(row).filter(key => key.startsWith('legacy_import.'))).toEqual([]);
+    expect(row).toMatchObject({ region: 'HK', 'spouse[0].name.en': 'Sam', 'event_history[0].rsvp': 'Declined' });
+    expect(prepareCreateFromRow(meta, 'contact', row, csvImportPathSpecs(meta, ['contact'], Object.keys(row)), new Map()).lect).toMatchObject({ position: [position[0]], assistant: [assistant] });
+  });
+
+  it('maps business cards and remark files', () => {
+    expect(legacyContactRow({ first_name: 'Ada', attachment: '/media/cms/a.jpg', attachment2: '/media/cms/b.jpg', remark_file: '/media/cms/c.pdf' }, 'en'))
+      .toMatchObject({ attachment: '/media/cms/a.jpg', attachment2: '/media/cms/b.jpg', remark_file: '/media/cms/c.pdf' });
+  });
+
+  it('keeps repeated unknown legacy columns and still rejects repeated contact fields', () => {
+    const trim = (value: string) => value.trim();
+    const objects = (headers: string[], force = false) => sheetObjects({ name: 'Sheet1', rows: [headers, headers.map((_, i) => `v${i}`)] }, trim, names => uniqueLegacyHeaders(names, force));
+    expect(legacyContactRow(objects(['No', 'First Name', 'To follow up', 'To follow up'])[0], 'en'))
+      .toMatchObject({ 'legacy_import.to_follow_up': 'v2', 'legacy_import.to_follow_up_duplicate_2': 'v3' });
+    expect(() => objects(['No', 'First Name', 'Company 1', 'Company 1'])).toThrow('duplicate column names');
+    // Current CMS exports are not legacy files, so their repeated columns stay an error.
+    expect(() => objects(['slug', 'first_name.en', 'first_name.en'])).toThrow('duplicate column names');
+  });
+});
+
 describe('legacy contact upload workflow', () => {
   it('reimports migrated contacts when the legacy ID no longer resolves', async () => {
     const f = setup();
@@ -124,6 +168,29 @@ describe('legacy contact upload workflow', () => {
     expect((await run()).status).toBe(302);
     expect(f.pages).toHaveLength(1); expect(existing.lect).toMatchObject({ position: [{ title: { en: 'Keep title' } }, { email: 'second@example.com' }] });
     const count = f.writes.length; expect((await run()).status).toBe(302); expect(f.writes).toHaveLength(count);
+  });
+  it('imports the Excel template layout, banner row and repeated note column included', async () => {
+    const f = setup();
+    const wb = utils.book_new(); utils.book_append_sheet(wb, utils.aoa_to_sheet([['Personal Information'], ['No', 'First Name', 'Last Name', 'To follow up', 'Client Name 1', 'Office Fax 1', 'To follow up'], ['0001', 'Ada', 'Lovelace', 'Call', 'Client A', '02', 'Email']]), 'Sheet1');
+    const form = new FormData(); form.set('file', new File([write(wb, { type: 'array', bookType: 'xlsx' })], 'contacts.xlsx'));
+    const { importId } = await (await worker.fetch(request('', form), options)).json() as { importId: string };
+    expect((await worker.fetch(request('/confirm', new URLSearchParams({ import_id: importId, action: 'new-append' })), options)).status).toBe(302);
+    expect(f.pages).toMatchObject([{ slug: '0001', lect: { position: [{ client: { en: 'Client A' }, fax: '02' }], legacy_import: { to_follow_up: 'Call', to_follow_up_duplicate_2: 'Email' } } }]);
+  });
+  it('moves files kept under legacy_import onto contacts that were already imported', async () => {
+    const existing = person(1, { first_name: { en: 'Ada' }, legacy_import: { attachment: '/media/cms/a.jpg' } });
+    const f = setup([existing]);
+    const run = async (csv: string) => {
+      const { importId } = await (await worker.fetch(request('', new URLSearchParams({ csv })), options)).json() as { importId: string };
+      return worker.fetch(request('/confirm', new URLSearchParams({ import_id: importId, action: 'new-append' })), options);
+    };
+    expect((await run('page_type,slug,name,legacy_import.attachment,legacy_import.remark_file\ncontact,person-1,Ada Lovelace,/media/cms/a.jpg,/media/cms/c.pdf\n')).status).toBe(302);
+    expect(f.pages).toHaveLength(1);
+    expect(existing.lect).toMatchObject({ attachment: '/media/cms/a.jpg', remark_file: '/media/cms/c.pdf' });
+    // A current export carries both columns; a card cleared in the CMS must stay cleared.
+    delete existing.lect!.attachment;
+    expect((await run('page_type,slug,name,attachment,legacy_import.attachment\ncontact,person-1,Ada Lovelace,,/media/cms/a.jpg\n')).status).toBe(302);
+    expect(existing.lect).not.toHaveProperty('attachment');
   });
   it('supports vCard uploads through the same preview and confirmation flow', async () => {
     const f = setup(); const form = new FormData(); form.set('file', new File(['BEGIN:VCARD\nVERSION:3.0\nN:Hopper;Grace;;;\nEMAIL:grace@example.com\nEND:VCARD'], 'contacts.vcf'));

@@ -67,12 +67,12 @@ export function legacyHeader(value: string): string {
   return value.replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[\s.()/\-]+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
 }
 /** Workbook cover lines may precede the header. Prefer recognized identity columns. */
-export function sheetObjects(sheet: ImportSheet, normalize = legacyHeader): Array<Record<string, string>> {
+export function sheetObjects(sheet: ImportSheet, normalize = legacyHeader, prepareHeaders = (headers: string[]) => headers): Array<Record<string, string>> {
   if (!sheet.rows.length) return [];
   const score = (row: string[]) => row.filter(value => /^(name|first_name|last_name|contact_id|source_no|guest_list_name|email|id|slug|page_type|no)$/.test(legacyHeader(value))).length;
   const candidates = sheet.name ? sheet.rows.slice(0, 5) : sheet.rows.slice(0, 1);
   const best = candidates.reduce((found, row, i) => score(row) > score(candidates[found]) ? i : found, 0);
-  const headers = sheet.rows[best].map(normalize);
+  const headers = prepareHeaders(sheet.rows[best].map(normalize));
   const nonempty = headers.filter(Boolean);
   if (new Set(nonempty).size !== nonempty.length) throw new ImportValidationError(`Sheet “${sheet.name || 'CSV'}” has duplicate column names.`);
   if (headers.length > 512) throw new ImportValidationError('The import contains more than 512 columns.');
