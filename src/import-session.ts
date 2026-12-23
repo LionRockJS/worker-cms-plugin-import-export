@@ -20,6 +20,9 @@ interface Confirmation {
   CMS_URL?: string;
   PLUGIN_SECRET?: string;
   userId: string;
+  /** The CMS's signed proof of who is confirming. Used for this pass and never stored. */
+  actingToken: string | null;
+  canRevealPii: boolean;
   pageType: string;
   importId: string;
   offset: number;
@@ -82,9 +85,9 @@ export class ImportSession extends DurableObject<{ VIEWS: Fetcher }> {
       await storage.setAlarm(session.expiresAt);
       const load = () => this.#loadSource(session.chunks);
       if (session.format === 'rows') this.#cache.rows ??= JSON.parse(load());
-      const cms = new CmsClient(input).actAs(input.userId);
+      const cms = new CmsClient(input).actAs(input.userId, input.actingToken);
       const mode = session.mode;
-      const progress = await applyImportPass(cms, pageType, this.#cache, load, mode, session.progress, async () => {
+      const progress = await applyImportPass(cms, pageType, this.#cache, load, mode, session.progress, input.canRevealPii, async () => {
         if (session.writing) return;
         // If the Worker loses the response to a CMS write, replaying this pass
         // could duplicate pages, especially in Force new mode.

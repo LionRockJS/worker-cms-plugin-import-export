@@ -21,7 +21,7 @@ import { vcardRows } from './vcard';
 // ============================================================
 
 import { adminView, notFoundView, parseCmsUser, redirect, serveViewAsset } from '@lionrockjs/worker-cms-plugin';
-import { actingToken, CmsApiError, CmsClient, CREATE_BATCH_SIZE, ENSURE_TAGS_CHUNK, ENSURE_TAXONOMIES_CHUNK, tagKey, type CmsPage, type ContactSnapshot, type ContentMeta, type SearchCriterion } from './cms';
+import { actingToken, assertShown, CmsApiError, CmsClient, CREATE_BATCH_SIZE, ENSURE_TAGS_CHUNK, ENSURE_TAXONOMIES_CHUNK, HiddenPagesError, tagKey, type CmsPage, type ContactSnapshot, type ContentMeta, type SearchCriterion } from './cms';
 import type { ImportSession } from './import-session';
 import {
   ALL_PAGE_TYPES,
@@ -126,7 +126,7 @@ export async function handleAdmin(request: Request, env: AdminEnv, url: URL): Pr
       if (request.method === 'GET') return await importForm(cms, env, pageType);
       if (request.method === 'POST') {
         if (!user.id) return new Response('Import requires a signed-in user.', { status: 403 });
-        if (segments[2] === 'confirm') return await importConfirm(env, request, pageType, user.id);
+        if (segments[2] === 'confirm') return await importConfirm(env, request, pageType, user.id, canRevealPii);
         return await importPreview(cms, env, request, pageType, user.id, canRevealPii);
       }
     }
@@ -139,6 +139,7 @@ export async function handleAdmin(request: Request, env: AdminEnv, url: URL): Pr
 
 export function importErrorView(views: Fetcher, error: unknown): Promise<Response> {
   if (error instanceof ImportValidationError) return adminView(views, 'Import needs attention', 'error', { heading: 'Import needs attention', message: error.message });
+  if (error instanceof HiddenPagesError) return adminView(views, 'Import / Export', 'error', { heading: 'Nothing was exported or imported', message: error.message });
   if (error instanceof CmsApiError) {
     const approvalHint = error.path === '/taxonomies/ensure' && (error.status === 404 || error.status === 405)
       ? ' Update the destination CMS to enable automatic taxonomy creation, or create the missing taxonomies in its admin first.'
@@ -193,6 +194,7 @@ async function exportPages(cms: CmsClient, pageType: string): Promise<Response> 
   for (const type of types) {
     pages.push(...await cms.listAll(type, { includeTags: true }));
   }
+  assertShown(pages, true);
   sortForExport(pages, !requested);
 
   const csv = buildExportCsv(meta, pages, types);
@@ -375,6 +377,7 @@ async function exportSearch(cms: CmsClient, url: URL): Promise<Response> {
       totalPages = result.pagination.totalPages;
       page = result.pagination.currentPage + 1;
     }
+    assertShown(pages, true);
     pageTypes = [...new Set(pages.map((p) => p.page_type ?? ''))].filter(Boolean);
   }
 
@@ -446,15 +449,16 @@ async function matchEntries(
   meta: ContentMeta,
   entries: CsvRowEntry[],
   includeTags: boolean,
+  canRevealPii: boolean,
   snapshot?: ContactSnapshot,
 ): Promise<Map<number, CmsPage>> {
   const targets = new Map<number, CmsPage>();
   for (const [type, group] of groupEntriesByType(entries)) {
     const legacy = group.filter(isLegacyContactEntry);
     const native = group.filter(entry => !isLegacyContactEntry(entry));
-    if (native.length) for (const [rowNumber, page] of matchImportTargets(native, await lookupTargets(cms, type, native, includeTags))) targets.set(rowNumber, page);
+    if (native.length) for (const [rowNumber, page] of matchImportTargets(native, assertShown(await lookupTargets(cms, type, native, includeTags), canRevealPii))) targets.set(rowNumber, page);
     if (legacy.length) {
-      const existing = await cms.listAll('contact', { includeTags: includeTags && !snapshot, snapshot });
+      const existing = assertShown(await cms.listAll('contact', { includeTags: includeTags && !snapshot, snapshot }), canRevealPii);
       for (const [rowNumber, page] of matchLegacyContacts(legacy, existing, meta)) targets.set(rowNumber, page);
     }
   }
@@ -488,10 +492,11 @@ async function importPreview(cms: CmsClient, env: AdminEnv, request: Request, pa
     rows = convertContactRows(importRows(csvText), pageType, meta, form.get('import_format') === 'eventuai-contact');
   }
   if (!rows.length) return redirect(`${BASE}/import/${encodeURIComponent(pageType)}`);
+  rows = withoutMasks(rows);
 
   const scope = importScope(pageType);
   const { entries, skippedEmpty, skippedUnknownType } = resolveImportEntries(meta, rows, pageType);
-  const targets = mode === 'force-new' ? new Map<number, CmsPage>() : await matchEntries(cms, meta, entries, true);
+  const targets = mode === 'force-new' ? new Map<number, CmsPage>() : await matchEntries(cms, meta, entries, true, canRevealPii);
   const applying = entries.filter(entry => importRowAction(mode, targets.has(entry.rowNumber)) !== 'skip');
   const missingTaxonomies = missingContactTaxonomies(meta, applying);
   const previewMeta = {
@@ -544,7 +549,7 @@ async function lookupTargets(cms: CmsClient, pageType: string, entries: CsvRowEn
   return cms.lookup(pageType, [...new Set(ids)], [...new Set(slugs)], { includeTags });
 }
 
-async function importConfirm(env: AdminEnv, request: Request, pageType: string, userId: string): Promise<Response> {
+async function importConfirm(env: AdminEnv, request: Request, pageType: string, userId: string, canRevealPii: boolean): Promise<Response> {
   const form = await request.formData();
   const importId = form.get('import_id');
   if (typeof importId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(importId)) {
@@ -554,6 +559,8 @@ async function importConfirm(env: AdminEnv, request: Request, pageType: string, 
     CMS_URL: env.CMS_URL,
     PLUGIN_SECRET: env.PLUGIN_SECRET,
     userId,
+    actingToken: actingToken(request),
+    canRevealPii,
     pageType,
     importId,
     offset: Number(form.get('offset') ?? 0),
@@ -579,7 +586,7 @@ export interface ImportCache {
 
 export async function applyImportPass(
   cms: CmsClient, pageType: string, cache: ImportCache, load: () => string, mode: CsvImportMode,
-  progress: ImportProgress | undefined, beforeWrite: () => Promise<void>,
+  progress: ImportProgress | undefined, canRevealPii: boolean, beforeWrite: () => Promise<void>,
 ): Promise<ImportProgress> {
   const deadline = Date.now() + CONFIRM_WORK_MS;
   const offset = progress?.offset ?? 0;
@@ -606,7 +613,7 @@ export async function applyImportPass(
   const targets = mode === 'force-new' ? new Map<number, CmsPage>() : await matchEntries(cms, meta, [
     ...pass,
     ...legacy.filter(entry => entry.rowNumber > lastRow),
-  ], true, cache.contacts ??= {});
+  ], true, canRevealPii, cache.contacts ??= {});
   const result = { created: progress?.created ?? 0, updated: progress?.updated ?? 0, skipped: progress?.skipped ?? 0 };
   if (offset === 0) result.skipped += skippedEmpty + skippedUnknownType;
 
@@ -616,7 +623,7 @@ export async function applyImportPass(
   const legacyUpdates = applying.filter(entry => isLegacyContactEntry(entry) && targets.has(entry.rowNumber));
   if (legacyUpdates.length) {
     const ids = legacyUpdates.map(entry => targets.get(entry.rowNumber)!.id);
-    const current = await cms.lookup('contact', ids, [], { includeTags: true });
+    const current = assertShown(await cms.lookup('contact', ids, [], { includeTags: true }), canRevealPii);
     const verified = matchLegacyContacts(legacyUpdates, current, meta);
     for (const { rowNumber } of legacyUpdates) {
       const page = verified.get(rowNumber);
@@ -754,6 +761,21 @@ function importRows(csv: string): Array<Record<string, string>> {
     try { columns = JSON.parse(row._import_columns); } catch { throw new ImportValidationError('Invalid import column metadata.'); }
     if (!Array.isArray(columns) || !columns.every(key => typeof key === 'string')) throw new ImportValidationError('Invalid import column metadata.');
     return Object.fromEntries((columns as string[]).filter(key => key !== '_import_columns' && key in row).map(key => [key, row[key]]));
+  });
+}
+/**
+ * A cell holding only masks (`***`) is a value the CMS hid from the export, not
+ * the value itself. A hidden name or slug cannot identify a page, so the file
+ * is refused. Other hidden cells, such as health details, are left out: the
+ * stored value stays as it is.
+ */
+function withoutMasks(rows: Array<Record<string, string>>): Array<Record<string, string>> {
+  const hidden = (value: string) => /^\*{3}(?:[;\s]+\*{3})*$/.test(value.trim());
+  return rows.map((row, index) => {
+    if (hidden(row.name ?? '') || hidden(row.slug ?? '')) {
+      throw new ImportValidationError(`Row ${index + 2} has a hidden name (***). This file was exported while the CMS hid names and contact details. Export it again after an administrator approves them.`);
+    }
+    return Object.fromEntries(Object.entries(row).filter(([, value]) => !hidden(value)));
   });
 }
 function convertContactRows(rows: Array<Record<string, string>>, fallback: string, meta: ContentMeta, force = false): Array<Record<string, string>> {

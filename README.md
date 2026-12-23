@@ -83,9 +83,26 @@ Events uses this service for both event and guest-list imports.
    contact import batches immediately after confirmation. Reapprove this asset after
    updating the script. Pause takes effect after any in-flight batch finishes.
    Without approval, use Continue on each progress page.
-5. The sidebar gains an "Import / Export" entry under Settings. The host's per-list
+5. **Approve real contact details** for each page type that holds them, such as `contact`
+   or `guest`: Plugins → import-export → Page types → **See real names and contact
+   details**. See below.
+6. The sidebar gains an "Import / Export" entry under Settings. The host's per-list
    Import/Export buttons and the advanced-search "Export CSV" button link here
    automatically when the plugin is registered.
+
+### Hidden names and contact details
+
+The CMS sends `***` instead of names, emails and phone numbers until an administrator
+approves that page type for this plugin, and the signed-in user has `pii:reveal`.
+
+- **Export** needs `pii:reveal`. If any page in the export is hidden, no file is written
+  and the message names the page types to approve.
+- **Import** onto existing pages stops the same way, because hidden people cannot be
+  matched and would be added twice. Adding new people still works.
+- **Files that contain `***`** came from an export made while values were hidden. A file
+  with a hidden name or slug is refused, so export it again. Any other `***` cell is
+  skipped and the stored value stays. Health details (`phi` fields) are always exported
+  as `***`.
 
 Access: admins always; other roles need BOTH the CMS-side `plugin:access`
 permission and this plugin's `import-export:use` permission, granted per role in

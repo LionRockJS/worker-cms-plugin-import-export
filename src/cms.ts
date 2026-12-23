@@ -97,6 +97,23 @@ export interface ContactSnapshot {
   newest?: string;
 }
 
+/** The CMS masked these page types' names and contact details, so nothing may be exported or matched. */
+export class HiddenPagesError extends Error {
+  constructor(readonly pageTypes: string[], readonly canRevealPii: boolean) {
+    super(`The CMS hides names and contact details in these page types: ${pageTypes.join(', ')}. ${canRevealPii
+      ? 'Ask an administrator to approve “See real names and contact details” for them under Plugins → Import / Export → Page types.'
+      : 'You need permission to reveal personal data to import over their existing pages.'}`);
+    this.name = 'HiddenPagesError';
+  }
+}
+
+/** The pages as they are, or HiddenPagesError when any is masked. No real slug holds asterisks. */
+export function assertShown(pages: CmsPage[], canRevealPii: boolean): CmsPage[] {
+  const hidden = [...new Set(pages.filter(page => page.slug === '***').map(page => page.page_type ?? ''))].sort();
+  if (hidden.length) throw new HiddenPagesError(hidden, canRevealPii);
+  return pages;
+}
+
 /** The CMS-signed proof of who is using the admin, or null. Opaque; never logged. */
 export function actingToken(request: Request): string | null {
   try {
