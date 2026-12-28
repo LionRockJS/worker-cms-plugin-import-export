@@ -5,6 +5,7 @@
   "trustLevel": "trusted-ui",
   "capabilities": ["taxonomy:create", "reveal:*"],
   "autoTenant": true,
+  "uuids": true,
   "i18n": true,
   "nav": [
     { "label": "Import / Export", "href": "", "roles": ["admin", "editor"], "group": "settings" }
