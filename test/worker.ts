@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import worker, { ImportSession } from '../src/index';
+import worker, { ImportSession } from './signed-worker';
 
 vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class {

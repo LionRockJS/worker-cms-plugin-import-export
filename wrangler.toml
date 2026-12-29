@@ -39,3 +39,11 @@ new_sqlite_classes = ["ImportSession"]
 [[kv_namespaces]]
 binding = "TENANTS"
 id = "670534eb39bc49c2b0cbbfa931df90d7"
+
+[[durable_objects.bindings]]
+name = "CMS_REPLAY"
+class_name = "CmsReplay"
+
+[[migrations]]
+tag = "cms-replay-v1"
+new_sqlite_classes = ["CmsReplay"]

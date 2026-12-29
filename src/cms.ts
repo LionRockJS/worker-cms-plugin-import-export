@@ -1,3 +1,4 @@
+import { signedCmsFetch } from '@lionrockjs/worker-cms-plugin';
 // ============================================================
 // Import/Export plugin CMS bridge.
 //
@@ -135,7 +136,7 @@ export class CmsClient {
       pluginSecret: env.PLUGIN_SECRET,
       pluginId: PLUGIN_ID,
       // Every call carries the plugin secret, so a redirect is never followed.
-      fetcher: (input, init) => globalThis.fetch(input, { ...this.withActingUser(init), redirect: 'manual' }),
+      fetcher: (input, init) => signedCmsFetch(env.PLUGIN_SECRET, input, { ...this.actingRequestInit(init), redirect: 'manual' }),
     });
   }
 
@@ -149,7 +150,7 @@ export class CmsClient {
     return this;
   }
 
-  private withActingUser(init?: RequestInit): RequestInit {
+  private actingRequestInit(init?: RequestInit): RequestInit {
     if (!this.actingUserId) return init ?? {};
     const headers = new Headers(init?.headers);
     headers.set('x-acting-user-id', this.actingUserId);

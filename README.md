@@ -125,7 +125,7 @@ service binding or `PLUGINS` list is required for URL transport.
 One deployed plugin Worker can serve many CMS installs. Each connected CMS is a
 *tenant* — a `tenant:<canonical-origin>` record in the `TENANTS` KV namespace holding
 that host's own `{ secret, cmsUrl }`. The host sends its canonical origin in the
-`x-cms-tenant` header; the plugin verifies `x-plugin-secret` against **that** tenant's
+`x-cms-tenant` header; the plugin verifies `x-cms-signature` against **that** tenant's
 record, so each CMS is isolated to its own pairwise secret and URL.
 
 ```sh

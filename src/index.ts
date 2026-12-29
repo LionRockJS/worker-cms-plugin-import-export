@@ -62,7 +62,7 @@ export default {
 
     if (path.startsWith('/__plugin/admin')) {
       // Authenticate against the tenant registry: the host's `x-cms-tenant`
-      // header selects the KV record and `x-plugin-secret` must match THAT
+      // header selects the KV record and `x-cms-signature` must match THAT
       // record's secret. Single-tenant installs (CMS_URL + PLUGIN_SECRET env,
       // no KV) resolve to one synthesized tenant, so this stays backward
       // compatible. tenantClientEnv overlays the tenant's CMS_URL/PLUGIN_SECRET
@@ -75,3 +75,5 @@ export default {
     return new Response('not found', { status: 404 });
   },
 };
+
+export { CmsReplay } from '@lionrockjs/worker-cms-plugin';
