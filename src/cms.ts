@@ -102,7 +102,7 @@ export interface ContactSnapshot {
 export class HiddenPagesError extends Error {
   constructor(readonly pageTypes: string[], readonly canRevealPii: boolean) {
     super(`The CMS hides names and contact details in these page types: ${pageTypes.join(', ')}. ${canRevealPii
-      ? 'Ask an administrator to approve “See real names and contact details” for them under Plugins → Import / Export → Page types.'
+      ? 'Ask an administrator to approve “See personal data (PII and SPI)” for them under Plugins → Import / Export → Page types.'
       : 'You need permission to reveal personal data to import over their existing pages.'}`);
     this.name = 'HiddenPagesError';
   }

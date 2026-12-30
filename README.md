@@ -84,8 +84,8 @@ Events uses this service for both event and guest-list imports.
    updating the script. Pause takes effect after any in-flight batch finishes.
    Without approval, use Continue on each progress page.
 5. **Approve real contact details** for each page type that holds them, such as `contact`
-   or `guest`: Plugins → import-export → Page types → **See real names and contact
-   details**. See below.
+   or `guest`: Plugins → import-export → Page types → **See personal data (PII and
+   SPI)**. See below.
 6. The sidebar gains an "Import / Export" entry under Settings. The host's per-list
    Import/Export buttons and the advanced-search "Export CSV" button link here
    automatically when the plugin is registered.
